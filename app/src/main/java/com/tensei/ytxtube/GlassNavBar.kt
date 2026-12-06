@@ -67,7 +67,6 @@ import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
@@ -78,8 +77,11 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
-private fun View.navHaptic(durationMs: Long = 12L, amplitude: Int = 120) {
-    val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+private fun View.navHaptic(
+    vibrator: Vibrator?,
+    durationMs: Long = 10L,
+    amplitude: Int = 110,
+) {
     val done = vibrator?.hasVibrator() == true && runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             vibrator.vibrate(VibrationEffect.createOneShot(durationMs, amplitude.coerceIn(1, 255)))
@@ -102,6 +104,9 @@ fun RowScope.LiquidBottomTab(
 ) {
     val scale = LocalLiquidBottomTabScale.current
     val view = LocalView.current
+    val vibrator = remember(view.context) {
+        view.context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+    }
     Column(
         modifier
             .then(if (TvMode.isTv) Modifier.tvFocusRing(radius = 20.dp) else Modifier)
@@ -111,7 +116,7 @@ fun RowScope.LiquidBottomTab(
                 indication = null,
                 role = Role.Tab,
                 onClick = {
-                    view.navHaptic(12L, 130)
+                    view.navHaptic(vibrator, 10L, 120)
                     onClick()
                 }
             )
@@ -144,9 +149,9 @@ fun LiquidBottomTabs(
     val solidContainer = if (isAmoled) Color.Black else MaterialTheme.colorScheme.surfaceContainer
     val containerColor = when {
         !glassSupported -> solidContainer
-        isAmoled -> Color(0xFF0A0A0C).copy(alpha = 0.72f)
-        isLightTheme -> Color(0xFFF2F4F8).copy(alpha = 0.76f)
-        else -> Color(0xFF141416).copy(alpha = 0.62f)
+        isAmoled -> Color(0xFF0A0A0C).copy(alpha = 0.76f)
+        isLightTheme -> Color(0xFFF2F4F8).copy(alpha = 0.80f)
+        else -> Color(0xFF141416).copy(alpha = 0.68f)
     }
 
     BoxWithConstraints(
@@ -171,6 +176,9 @@ fun LiquidBottomTabs(
         val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
         val animationScope = rememberCoroutineScope()
         val view = LocalView.current
+        val vibrator = remember(view.context) {
+            view.context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
         var currentIndex by remember(selectedTabIndex) {
             mutableIntStateOf(selectedTabIndex())
         }
@@ -183,17 +191,17 @@ fun LiquidBottomTabs(
                 initialScale = 1f,
                 pressedScale = 76f / 56f,
                 onDragStarted = {
-                    view.navHaptic(18L, 170)
+                    view.navHaptic(vibrator, 14L, 150)
                 },
                 onDragStopped = {
                     val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
-                    view.navHaptic(20L, 190)
+                    view.navHaptic(vibrator, 16L, 170)
                     currentIndex = targetIndex
                     animateToValue(targetIndex.toFloat())
                     animationScope.launch {
                         offsetAnimation.animateTo(
                             0f,
-                            spring(1f, 300f, 0.5f)
+                            spring(1f, 320f, 0.5f)
                         )
                     }
                 },
@@ -205,7 +213,7 @@ fun LiquidBottomTabs(
                     )
 
                     if (targetValue.fastRoundToInt() != before) {
-                        view.navHaptic(16L, 170)
+                        view.navHaptic(vibrator, 12L, 150)
                     }
                     animationScope.launch {
                         offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
@@ -255,19 +263,18 @@ fun LiquidBottomTabs(
                             backdrop = backdrop,
                             shape = { Capsule() },
                             effects = {
-                                vibrancy()
-                                blur(14f.dp.toPx())
-                                lens(12f.dp.toPx(), 14f.dp.toPx())
+                                blur(10f.dp.toPx())
+                                lens(10f.dp.toPx(), 12f.dp.toPx())
                             },
                             highlight = {
-                                Highlight.Default.copy(alpha = if (isLightTheme) 0.75f else 0.35f)
+                                Highlight.Default.copy(alpha = if (isLightTheme) 0.72f else 0.32f)
                             },
                             shadow = {
-                                Shadow(alpha = if (isLightTheme) 0.14f else 0.30f)
+                                Shadow(alpha = if (isLightTheme) 0.12f else 0.26f)
                             },
                             layerBlock = {
                                 val progress = dampedDragAnimation.pressProgress
-                                val scale = lerp(1f, 1f + 12f.dp.toPx() / size.width, progress)
+                                val scale = lerp(1f, 1f + 10f.dp.toPx() / size.width, progress)
                                 scaleX = scale
                                 scaleY = scale
                             },
@@ -303,27 +310,26 @@ fun LiquidBottomTabs(
                             shape = { Capsule() },
                             effects = {
                                 val progress = dampedDragAnimation.pressProgress
-                                vibrancy()
-                                if (progress < 0.999f) blur(12f.dp.toPx() * (1f - progress))
+                                if (progress < 0.999f) blur(9f.dp.toPx() * (1f - progress))
                                 lens(
-                                    10f.dp.toPx() * progress,
-                                    14f.dp.toPx() * progress,
-                                    chromaticAberration = true
+                                    8f.dp.toPx() * progress,
+                                    12f.dp.toPx() * progress,
+                                    chromaticAberration = false
                                 )
                             },
                             highlight = {
                                 val progress = dampedDragAnimation.pressProgress
-                                Highlight.Default.copy(alpha = (if (isLightTheme) 0.72f else 0.28f) + 0.28f * progress)
+                                Highlight.Default.copy(alpha = (if (isLightTheme) 0.70f else 0.26f) + 0.24f * progress)
                             },
                             shadow = {
                                 val progress = dampedDragAnimation.pressProgress
-                                Shadow(alpha = (if (isLightTheme) 0.10f else 0.22f) + progress * 0.25f)
+                                Shadow(alpha = (if (isLightTheme) 0.10f else 0.20f) + progress * 0.20f)
                             },
                             innerShadow = {
                                 val progress = dampedDragAnimation.pressProgress
                                 InnerShadow(
-                                    radius = 8f.dp * progress,
-                                    alpha = progress
+                                    radius = 6f.dp * progress,
+                                    alpha = progress * 0.8f
                                 )
                             },
                             layerBlock = {
@@ -476,9 +482,9 @@ fun LiquidGlassSliderTabs(
     val glassSupported = backdrop != null && GlassQuality.effectsSupported
 
     val trackColor = when {
-        isLightTheme -> Color(0xFFE5E8F0).copy(alpha = 0.72f)
-        isAmoled -> Color(0xFF0A0B0F).copy(alpha = 0.76f)
-        else -> Color(0xFF151820).copy(alpha = 0.62f)
+        isLightTheme -> Color(0xFFE5E8F0).copy(alpha = 0.76f)
+        isAmoled -> Color(0xFF0A0B0F).copy(alpha = 0.80f)
+        else -> Color(0xFF151820).copy(alpha = 0.68f)
     }
     val trackBorder = when {
         isLightTheme -> Color.White.copy(alpha = 0.92f)
@@ -488,7 +494,7 @@ fun LiquidGlassSliderTabs(
     val pillColor = when {
         isLightTheme -> Color.White.copy(alpha = 0.92f)
         isAmoled -> Color(0xFF1D2029).copy(alpha = 0.88f)
-        else -> Color(0xFF282D3A).copy(alpha = 0.80f)
+        else -> Color(0xFF282D3A).copy(alpha = 0.82f)
     }
 
     BoxWithConstraints(
@@ -501,6 +507,9 @@ fun LiquidGlassSliderTabs(
         val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
         val animationScope = rememberCoroutineScope()
         val view = LocalView.current
+        val vibrator = remember(view.context) {
+            view.context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
 
         val offsetAnimation = remember { Animatable(0f) }
         val panelOffset by remember(density) {
@@ -522,11 +531,11 @@ fun LiquidGlassSliderTabs(
                 initialScale = 1f,
                 pressedScale = 1.07f,
                 onDragStarted = {
-                    view.navHaptic(12L, 120)
+                    view.navHaptic(vibrator, 10L, 110)
                 },
                 onDragStopped = {
                     val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
-                    view.navHaptic(14L, 140)
+                    view.navHaptic(vibrator, 12L, 130)
                     currentIndex = targetIndex
                     animateToValue(targetIndex.toFloat())
                     animationScope.launch {
@@ -540,7 +549,7 @@ fun LiquidGlassSliderTabs(
                             .fastCoerceIn(0f, (tabsCount - 1).toFloat())
                     )
                     if (targetValue.fastRoundToInt() != before) {
-                        view.navHaptic(10L, 120)
+                        view.navHaptic(vibrator, 9L, 110)
                     }
                     animationScope.launch {
                         offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
@@ -577,7 +586,6 @@ fun LiquidGlassSliderTabs(
             )
         }
 
-        // Outer Liquid Glass track
         Box(
             Modifier
                 .graphicsLayer { translationX = panelOffset }
@@ -587,15 +595,14 @@ fun LiquidGlassSliderTabs(
                             backdrop = backdrop,
                             shape = { Capsule() },
                             effects = {
-                                vibrancy()
-                                blur(12f.dp.toPx())
-                                lens(10f.dp.toPx(), 12f.dp.toPx())
+                                blur(9f.dp.toPx())
+                                lens(8f.dp.toPx(), 10f.dp.toPx())
                             },
                             highlight = {
-                                Highlight.Default.copy(alpha = if (isLightTheme) 0.75f else 0.30f)
+                                Highlight.Default.copy(alpha = if (isLightTheme) 0.72f else 0.28f)
                             },
                             shadow = {
-                                Shadow(alpha = if (isLightTheme) 0.10f else 0.24f)
+                                Shadow(alpha = if (isLightTheme) 0.10f else 0.22f)
                             },
                             onDrawSurface = { drawRect(trackColor) }
                         )
@@ -611,7 +618,6 @@ fun LiquidGlassSliderTabs(
                 .fillMaxWidth()
         )
 
-        // Sliding Liquid Glass Capsule Pill
         val pillHeight = (height - 6.dp).coerceAtLeast(24.dp)
         Box(
             Modifier
@@ -628,19 +634,18 @@ fun LiquidGlassSliderTabs(
                             shape = { Capsule() },
                             effects = {
                                 val progress = dampedDragAnimation.pressProgress
-                                vibrancy()
-                                if (progress < 0.999f) blur(10f.dp.toPx() * (1f - progress))
+                                if (progress < 0.999f) blur(8f.dp.toPx() * (1f - progress))
                                 lens(
-                                    8f.dp.toPx() * progress,
-                                    12f.dp.toPx() * progress,
-                                    chromaticAberration = true
+                                    7f.dp.toPx() * progress,
+                                    10f.dp.toPx() * progress,
+                                    chromaticAberration = false
                                 )
                             },
                             highlight = {
-                                Highlight.Default.copy(alpha = if (isLightTheme) 0.85f else 0.42f)
+                                Highlight.Default.copy(alpha = if (isLightTheme) 0.80f else 0.36f)
                             },
                             shadow = {
-                                Shadow(alpha = if (isLightTheme) 0.14f else 0.32f)
+                                Shadow(alpha = if (isLightTheme) 0.12f else 0.26f)
                             },
                             layerBlock = {
                                 scaleX = dampedDragAnimation.scaleX
@@ -667,7 +672,6 @@ fun LiquidGlassSliderTabs(
                 .fillMaxWidth(1f / tabsCount)
         )
 
-        // Single-line option labels
         val activeVisualIndex = dampedDragAnimation.value.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
         Row(
             Modifier
@@ -698,7 +702,7 @@ fun LiquidGlassSliderTabs(
                             indication = null,
                             role = Role.Tab,
                             onClick = {
-                                view.navHaptic(10L, 110)
+                                view.navHaptic(vibrator, 9L, 100)
                                 onSelect(index)
                             }
                         )
