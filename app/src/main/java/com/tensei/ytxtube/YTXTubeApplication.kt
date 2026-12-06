@@ -3,13 +3,14 @@ package com.tensei.ytxtube
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
-import coil.Coil
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.tensei.ytxtube.potoken.PoTokenGenerator
-import okhttp3.Dispatcher
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor
 
@@ -23,6 +24,23 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         appContext = applicationContext
+
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                val msg = "${throwable.javaClass.simpleName}: ${throwable.message}"
+                getSharedPreferences("crash_log", MODE_PRIVATE)
+                    .edit()
+                    .putString("last_crash", throwable.stackTraceToString().take(1500))
+                    .commit()
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show()
+                }
+                Thread.sleep(1200)
+            }
+            defaultHandler?.uncaughtException(thread, throwable)
+        }
+
         TvMode.init(this)
         LanguageSettings.init(this)
         GlassQuality.init(this)
@@ -54,8 +72,6 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         SearchHistory.init(this)
         Downloads.init(this)
 
-        // Pre-warm Coil ImageLoader & TLS session at process launch
-        Coil.imageLoader(this)
         SessionWarmup.init(this)
 
         getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(
@@ -83,33 +99,22 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         SessionWarmup.onMemoryPressure()
     }
 
-    override fun newImageLoader(): ImageLoader {
-        // Dedicated dispatcher so fast-fling thumbnail bursts never block video playback chunks
-        val imageDispatcher = Dispatcher().apply {
-            maxRequests = 32
-            maxRequestsPerHost = 12
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .okHttpClient(Net.client)
+        .crossfade(false)
+        .allowHardware(true)
+        .allowRgb565(true)
+        .respectCacheHeaders(false)
+        .memoryCache {
+            MemoryCache.Builder(this)
+                .maxSizePercent(0.30)
+                .build()
         }
-        val imageOkHttp = Net.client.newBuilder()
-            .dispatcher(imageDispatcher)
-            .build()
-
-        return ImageLoader.Builder(this)
-            .okHttpClient(imageOkHttp)
-            .crossfade(false)
-            .allowHardware(true)
-            .allowRgb565(true)
-            .respectCacheHeaders(false)
-            .memoryCache {
-                MemoryCache.Builder(this)
-                    .maxSizePercent(0.32)
-                    .build()
-            }
-            .diskCache {
-                DiskCache.Builder()
-                    .directory(cacheDir.resolve("image_cache"))
-                    .maxSizeBytes(200L * 1024 * 1024)
-                    .build()
-            }
-            .build()
-    }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(cacheDir.resolve("image_cache"))
+                .maxSizeBytes(180L * 1024 * 1024)
+                .build()
+        }
+        .build()
 }
