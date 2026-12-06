@@ -199,19 +199,12 @@ fun Modifier.overlayTouchBlock(): Modifier = composed {
     )
 }
 
+/** Fires stream extraction & media socket warm-up the instant a finger touches down (ACTION_DOWN). */
 fun Modifier.prefetchOnPress(videoId: String): Modifier = pointerInput(videoId) {
     awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        val slop = viewConfiguration.touchSlop
-        val scrolled = withTimeoutOrNull(60) {
-            while (true) {
-                val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
-                if (!change.pressed) return@withTimeoutOrNull false
-                if ((change.position - down.position).getDistance() > slop) return@withTimeoutOrNull true
-            }
-            @Suppress("UNREACHABLE_CODE") false
-        }
-        if (scrolled != true) StreamCache.prefetch(videoId)
+        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        StreamCache.prefetch(videoId, fromUserTap = true)
+        Net.prewarmMediaConnection()
     }
 }
 
@@ -266,6 +259,7 @@ fun Thumbnail(url: String?, modifier: Modifier = Modifier, radius: Int = 22, vid
         modifier = clippedModifier,
     )
 }
+
 @Composable
 fun DurationPill(seconds: Long, modifier: Modifier = Modifier, small: Boolean = false, isLive: Boolean = false) {
     if (isLive) {
@@ -360,6 +354,7 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .prefetchOnPress(video.id)
             .pressable(pressedScale = 0.985f, onLongClick = { menu(video) }, onClick = onClick)
             .padding(bottom = 18.dp),
     ) {
@@ -432,6 +427,7 @@ fun VideoRow(video: VideoItem, onClick: () -> Unit, trailing: (@Composable () ->
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .prefetchOnPress(video.id)
             .pressable(pressedScale = 0.97f, onLongClick = { menu(video) }, onClick = onClick)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
