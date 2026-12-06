@@ -10,6 +10,10 @@ import android.os.Build
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -169,32 +173,80 @@ class MainActivity : ComponentActivity() {
     internal var pipController: PipController? = null
     internal var intentHandler: ((Intent) -> Unit)? = null
 
+    private fun showCrashReportScreen(trace: String) {
+        val prefs = getSharedPreferences("crash_log", MODE_PRIVATE)
+        prefs.edit().remove("last_crash").apply()
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(android.graphics.Color.parseColor("#111318"))
+            setPadding(48, 96, 48, 48)
+        }
+        val title = TextView(this).apply {
+            text = "App Crash Report (Copy & Send)"
+            textSize = 18f
+            setTextColor(android.graphics.Color.parseColor("#FF5252"))
+            setPadding(0, 0, 0, 24)
+        }
+        val retryBtn = Button(this).apply {
+            text = "Continue to App"
+            setOnClickListener {
+                recreate()
+            }
+        }
+        val scroll = ScrollView(this).apply {
+            setPadding(0, 24, 0, 0)
+        }
+        val body = TextView(this).apply {
+            text = trace
+            textSize = 12f
+            setTextColor(android.graphics.Color.WHITE)
+            setTextIsSelectable(true)
+        }
+        scroll.addView(body)
+        root.addView(title)
+        root.addView(retryBtn)
+        root.addView(scroll)
+        setContentView(root)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        SessionWarmup.init(this)
-        enableEdgeToEdge()
-        RefreshRateSettings.applyToActivity(this)
-        enforceSmoothRefreshRate(this)
-        enableHdrOutput()
 
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val previousCrash = getSharedPreferences("crash_log", MODE_PRIVATE).getString("last_crash", null)
+        if (!previousCrash.isNullOrBlank()) {
+            showCrashReportScreen(previousCrash)
+            return
         }
-        val shouldPlayWelcome = savedInstanceState == null && !ColdStartSplashState.hasPlayed
-        if (shouldPlayWelcome) {
-            ColdStartSplashState.hasPlayed = true
-        }
-        setContent {
-            YtxTubeTheme {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    YtxTubeApp()
-                    if (shouldPlayWelcome) {
-                        SunilSonuLiquidGlassSplash()
+
+        try {
+            SessionWarmup.init(this)
+            enableEdgeToEdge()
+            RefreshRateSettings.applyToActivity(this)
+            enforceSmoothRefreshRate(this)
+            enableHdrOutput()
+
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            val shouldPlayWelcome = savedInstanceState == null && !ColdStartSplashState.hasPlayed
+            if (shouldPlayWelcome) {
+                ColdStartSplashState.hasPlayed = true
+            }
+            setContent {
+                YtxTubeTheme {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        YtxTubeApp()
+                        if (shouldPlayWelcome) {
+                            SunilSonuLiquidGlassSplash()
+                        }
                     }
                 }
             }
+        } catch (t: Throwable) {
+            showCrashReportScreen(t.stackTraceToString())
         }
     }
 
