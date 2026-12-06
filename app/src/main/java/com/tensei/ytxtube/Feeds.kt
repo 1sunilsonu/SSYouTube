@@ -25,17 +25,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -407,7 +412,7 @@ class LibraryData(scope: CoroutineScope) {
         scope = scope,
         freshOnRefresh = false,
         initialVideos = HomeFeedCache.load(),
-        onVideosUpdated = { HomeFeedCache.save(it) },
+        onVideosUpdated = { list -> scope.launch(Dispatchers.IO) { HomeFeedCache.save(list) } },
     ) { loadYouTubeStyleHome(it) }
     val subscriptions = FeedState(scope) { InnerTube.subscriptionsFeed(it) }
     val history = FeedState(scope) { InnerTube.history(it) }
@@ -474,7 +479,6 @@ class LibraryData(scope: CoroutineScope) {
         val searches = SearchHistory.queries
 
         return coroutineScope {
-            // Lightweight topic query instead of heavy StreamInfo extraction so network stays free for user playback
             val watchTopicQuery = if (watched.isNotEmpty()) {
                 val entry = watched[seed % watched.size]
                 if (seed % 2 == 0 && entry.channel.isNotBlank()) entry.channel else entry.topic
@@ -599,6 +603,7 @@ fun FeedList(
 
     val c = MaterialTheme.colorScheme
     val listVideos = videos ?: feed.videos
+    val currentVideos by rememberUpdatedState(listVideos)
     val scope = rememberCoroutineScope()
     LaunchedEffect(listVideos.size, channelAvatarSeed) {
         if (listVideos.isNotEmpty()) {
@@ -611,26 +616,30 @@ fun FeedList(
         if (feed.generation > 1 || filterScrollKey != null) list.scrollToItem(0)
     }
 
-    // Warm the top 2 visible cards' streams 150ms after scroll settles
-    LaunchedEffect(list.isScrollInProgress, listVideos.size) {
-        if (!list.isScrollInProgress && listVideos.isNotEmpty()) {
-            delay(150L)
-            if (list.isScrollInProgress) return@LaunchedEffect
-            val validIds = listVideos.mapTo(HashSet()) { it.id }
-            val visibleIds = list.layoutInfo.visibleItemsInfo
-                .mapNotNull { it.key as? String }
-                .filter { it in validIds && StreamCache.get(it) == null }
-                .take(2)
-            if (visibleIds.isNotEmpty()) {
-                StreamCache.prefetchAll(visibleIds)
+    LaunchedEffect(list) {
+        snapshotFlow { list.isScrollInProgress }
+            .distinctUntilChanged()
+            .collectLatest { scrolling ->
+                if (!scrolling && currentVideos.isNotEmpty()) {
+                    delay(180L)
+                    val vids = currentVideos
+                    val validIds = vids.mapTo(HashSet()) { it.id }
+                    val visibleIds = list.layoutInfo.visibleItemsInfo
+                        .mapNotNull { it.key as? String }
+                        .filter { it in validIds && StreamCache.get(it) == null }
+                        .take(2)
+                    if (visibleIds.isNotEmpty()) {
+                        StreamCache.prefetchAll(visibleIds)
+                    }
+                }
             }
-        }
     }
 
     val nearEnd by remember {
         derivedStateOf {
-            val last = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            last >= list.layoutInfo.totalItemsCount - 6
+            val total = list.layoutInfo.totalItemsCount
+            if (total == 0) false
+            else (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= total - 6
         }
     }
     LaunchedEffect(nearEnd, listVideos.size) { if (nearEnd && listVideos.isNotEmpty()) feed.loadMore() }
