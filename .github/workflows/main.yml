@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -13,10 +16,15 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Ensure SSYouTube Name
+      - name: Ensure SSYouTube Name & Auto-Bump Version
         run: |
           sed -i 's/ScreenHeader(title = "YTXTube"/ScreenHeader(title = "SSYouTube"/g' app/src/main/java/com/tensei/ytxtube/Screens.kt
           sed -i 's/<string name="app_name">YTXTube<\/string>/<string name="app_name">SSYouTube<\/string>/g' app/src/main/res/values/strings.xml
+          NEW_CODE=$((1000 + ${{ github.run_number }}))
+          NEW_VER="2.3.${{ github.run_number }}"
+          sed -i -E "s/(versionCode[[:space:]]*[=(][[:space:]]*)[0-9]+/\1$NEW_CODE/" app/build.gradle*
+          sed -i -E "s/(versionName[[:space:]]*[=(][[:space:]]*\")[^\"]+\"/\1$NEW_VER\"/" app/build.gradle*
+          grep -E "versionCode|versionName" app/build.gradle*
 
       - name: Apply Custom App Icon
         run: |
@@ -69,11 +77,22 @@ jobs:
             --ks-key-alias "ssyoutube" \
             --ks-pass "pass:Sunil1234" \
             --key-pass "pass:Sunil1234" \
-            --out SSYouTube-Release.apk aligned.apk
+            --out SSYoutube.apk aligned.apk
 
-      - name: Upload Signed Release APK
+      - name: Upload Signed Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: SSYouTube-Release-APK
-          path: SSYouTube-Release.apk
-          
+          path: SSYoutube.apk
+
+      - name: Publish Auto-Update Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v2.3.${{ github.run_number }}"
+          NOTES=$(git log -1 --pretty=%B)
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" SSYoutube.apk \
+            --title "SSYouTube $TAG" \
+            --notes "$NOTES" \
+            --latest
