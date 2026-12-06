@@ -1,6 +1,7 @@
 package com.tensei.ytxtube
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -51,18 +52,36 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         SearchHistory.init(this)
         Downloads.init(this)
 
+        // Start MeeTube-style TLS preconnects, network-switch socket eviction & session warmup at process launch
+        SessionWarmup.init(this)
+
         getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(
             object : android.net.ConnectivityManager.NetworkCallback() {
                 private var last: android.net.Network? = null
                 override fun onAvailable(network: android.net.Network) {
-                    if (last != null && last != network) StreamCache.invalidateAll()
+                    if (last != null && last != network) {
+                        StreamCache.invalidateAll()
+                    }
                     last = network
                 }
             },
         )
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            SessionWarmup.onMemoryPressure()
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        SessionWarmup.onMemoryPressure()
+    }
+
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .okHttpClient(Net.client)
         .crossfade(false)
         .allowHardware(true)
         .allowRgb565(true)
