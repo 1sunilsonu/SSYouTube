@@ -32,7 +32,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -42,11 +41,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
-private object HomeFeedCache {
+internal object HomeFeedCache {
     private const val PREFS_NAME = "ss_home_feed_cache"
-    private const val KEY_VIDEOS = "cached_home_videos_v2"
+    private const val KEY_PREFIX = "cached_home_videos_v3_"
     private const val KEY_LAUNCH_SEED = "home_launch_seed"
     private const val MAX_CACHED = 40
+
+    private fun accountKey(): String {
+        val id = runCatching { Account.activeAccountId }.getOrNull()?.takeIf { it.isNotBlank() } ?: "anon"
+        return KEY_PREFIX + id
+    }
 
     private fun prefs(context: Context? = null): SharedPreferences? {
         val appCtx = context?.applicationContext ?: runCatching {
@@ -67,7 +71,7 @@ private object HomeFeedCache {
     }
 
     fun load(context: Context? = null): List<VideoItem> {
-        val raw = prefs(context)?.getString(KEY_VIDEOS, null).orEmpty()
+        val raw = prefs(context)?.getString(accountKey(), null).orEmpty()
         if (raw.isBlank()) return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
@@ -116,7 +120,17 @@ private object HomeFeedCache {
                         .put("uploaded", v.uploaded.orEmpty())
                 )
             }
-            prefs(context)?.edit()?.putString(KEY_VIDEOS, arr.toString())?.apply()
+            prefs(context)?.edit()?.putString(accountKey(), arr.toString())?.apply()
+        }
+    }
+
+    /** MeeTube FeedCache.clear(): wipes disk snapshots on account switch / sign-out. */
+    fun clear(context: Context? = null) {
+        runCatching {
+            val p = prefs(context) ?: return
+            val editor = p.edit()
+            p.all.keys.filter { it.startsWith(KEY_PREFIX) }.forEach { editor.remove(it) }
+            editor.apply()
         }
     }
 }
@@ -384,6 +398,7 @@ class FeedState(
         else -> t.message?.takeIf { it.startsWith("YouTube") } ?: YouTube.friendlyError(t)
     }
 }
+
 @Stable
 class LibraryData(scope: CoroutineScope) {
 
@@ -566,6 +581,9 @@ class LibraryData(scope: CoroutineScope) {
             }
 
             SeenFeedStore.markSeen(merged.take(24).map { it.id })
+            if (pageNum == 1) {
+                StreamCache.prefetchAll(merged.take(2).map { it.id })
+            }
             val nextToken = "yt_page:${pageNum + 1}"
             FeedPage(merged, nextToken)
         }
@@ -586,6 +604,7 @@ class LibraryData(scope: CoroutineScope) {
     }
 
     fun reset() {
+        HomeFeedCache.clear()
         home.reset(); subscriptions.reset(); history.reset()
         channels = emptyList(); playlists = emptyList()
     }
@@ -633,22 +652,18 @@ fun FeedList(
         if (feed.generation > 1 || filterScrollKey != null) list.scrollToItem(0)
     }
 
-    LaunchedEffect(list.isScrollInProgress) {
+    // MeeTube optimization: warm the top 2 visible cards' streams 350ms after scroll settles
+    LaunchedEffect(list.isScrollInProgress, listVideos.size) {
         if (!list.isScrollInProgress && listVideos.isNotEmpty()) {
-            delay(900L)
+            delay(350L)
             if (list.isScrollInProgress) return@LaunchedEffect
             val validIds = listVideos.mapTo(HashSet()) { it.id }
-            val firstVisibleId = list.layoutInfo.visibleItemsInfo
+            val visibleIds = list.layoutInfo.visibleItemsInfo
                 .mapNotNull { it.key as? String }
-                .firstOrNull { it in validIds && StreamCache.get(it) == null }
-            if (firstVisibleId != null) {
-                launch(Dispatchers.IO) {
-                    val info = runCatching { StreamCache.getOrLoad(firstVisibleId) }.getOrNull() ?: return@launch
-                    val streamUrl = info.videoOnlyStreams.firstOrNull { it.isUrl }?.content
-                        ?: info.videoStreams.firstOrNull { it.isUrl }?.content
-                        ?: info.audioStreams.firstOrNull { it.isUrl }?.content
-                    Net.noteMediaHost(streamUrl)
-                }
+                .filter { it in validIds && StreamCache.get(it) == null }
+                .take(2)
+            if (visibleIds.isNotEmpty()) {
+                StreamCache.prefetchAll(visibleIds)
             }
         }
     }
