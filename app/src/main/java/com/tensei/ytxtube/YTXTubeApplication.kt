@@ -3,11 +3,13 @@ package com.tensei.ytxtube
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
+import coil.Coil
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.tensei.ytxtube.potoken.PoTokenGenerator
+import okhttp3.Dispatcher
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor
 
@@ -52,7 +54,8 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         SearchHistory.init(this)
         Downloads.init(this)
 
-        // Start MeeTube-style TLS preconnects, network-switch socket eviction & session warmup at process launch
+        // Pre-warm Coil ImageLoader & TLS session at process launch
+        Coil.imageLoader(this)
         SessionWarmup.init(this)
 
         getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(
@@ -80,21 +83,33 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         SessionWarmup.onMemoryPressure()
     }
 
-    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .okHttpClient(Net.client)
-        .crossfade(false)
-        .allowHardware(true)
-        .allowRgb565(true)
-        .memoryCache {
-            MemoryCache.Builder(this)
-                .maxSizePercent(0.30)
-                .build()
+    override fun newImageLoader(): ImageLoader {
+        // Dedicated dispatcher so fast-fling thumbnail bursts never block video playback chunks
+        val imageDispatcher = Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 12
         }
-        .diskCache {
-            DiskCache.Builder()
-                .directory(cacheDir.resolve("image_cache"))
-                .maxSizeBytes(150L * 1024 * 1024)
-                .build()
-        }
-        .build()
+        val imageOkHttp = Net.client.newBuilder()
+            .dispatcher(imageDispatcher)
+            .build()
+
+        return ImageLoader.Builder(this)
+            .okHttpClient(imageOkHttp)
+            .crossfade(false)
+            .allowHardware(true)
+            .allowRgb565(true)
+            .respectCacheHeaders(false)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.32)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("image_cache"))
+                    .maxSizeBytes(200L * 1024 * 1024)
+                    .build()
+            }
+            .build()
+    }
 }
