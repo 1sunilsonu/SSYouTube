@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Precision
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -228,6 +229,8 @@ fun Thumbnail(url: String?, modifier: Modifier = Modifier, radius: Int = 22, vid
         resolvedUrl?.let {
             ImageRequest.Builder(context)
                 .data(it)
+                .size(640, 360)
+                .precision(Precision.INEXACT)
                 .crossfade(false)
                 .allowHardware(true)
                 .memoryCachePolicy(CachePolicy.ENABLED)
@@ -320,6 +323,8 @@ fun ChannelAvatar(
         model?.let {
             ImageRequest.Builder(context)
                 .data(it)
+                .size(160, 160)
+                .precision(Precision.INEXACT)
                 .crossfade(false)
                 .allowHardware(true)
                 .build()
