@@ -62,6 +62,12 @@ enum class ChannelTab(val label: String) {
     Community("Community"),
 }
 
+enum class ChannelVideoSort(val label: String) {
+    Latest("Latest"),
+    Popular("Popular"),
+    Oldest("Oldest"),
+}
+
 @Stable
 class ChannelState(val url: String, private val scope: CoroutineScope) {
     var details by mutableStateOf<ChannelDetails?>(null)
@@ -70,11 +76,15 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
         private set
     var loading by mutableStateOf(true)
         private set
+    var refreshing by mutableStateOf(false)
+        private set
     var error by mutableStateOf<String?>(null)
         private set
     var subscribed by mutableStateOf<Boolean?>(null)
         private set
     var activeTab by mutableStateOf(ChannelTab.Videos)
+        private set
+    var sort by mutableStateOf(ChannelVideoSort.Latest)
         private set
     var liveVideos by mutableStateOf<List<VideoItem>>(emptyList())
         private set
@@ -93,7 +103,18 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
     private var shortsNext: String? = null
     val hasMore get() = next != null
 
+    val sortedVideos: List<VideoItem>
+        get() = when (sort) {
+            ChannelVideoSort.Latest -> videos
+            ChannelVideoSort.Popular -> videos.sortedByDescending { it.views }
+            ChannelVideoSort.Oldest -> videos.asReversed()
+        }
+
     init { load() }
+
+    fun selectSort(nextSort: ChannelVideoSort) {
+        sort = nextSort
+    }
 
     fun selectTab(tab: ChannelTab) {
         activeTab = tab
@@ -102,6 +123,34 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
             ChannelTab.Live -> if (liveVideos.isEmpty() && !liveLoading) loadLive()
             ChannelTab.Community -> if (communityPosts.isEmpty() && !communityLoading) loadCommunity()
             ChannelTab.Videos -> {}
+        }
+    }
+
+    fun refresh() {
+        if (refreshing) return
+        refreshing = true
+        scope.launch {
+            runCatching { YouTube.channel(url) }
+                .onSuccess { base ->
+                    var d = base
+                    details = d
+                    if (Account.signedIn) launch { subscribed = runCatching { InnerTube.channelSubscribed(d.id) }.getOrNull() }
+                    runCatching { YouTube.channelVideos(d, null) }
+                        .onSuccess { p ->
+                            videos = p.videos
+                            next = p.next
+                            p.channelHeader?.let { d = d.withHeader(it) }
+                            details = d
+                            StreamCache.prefetchAll(p.videos.take(2).map { it.id })
+                        }
+                    when (activeTab) {
+                        ChannelTab.Shorts -> loadShorts()
+                        ChannelTab.Live -> loadLive()
+                        ChannelTab.Community -> loadCommunity()
+                        ChannelTab.Videos -> {}
+                    }
+                }
+            refreshing = false
         }
     }
 
@@ -120,6 +169,8 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
                             next = p.next
                             p.channelHeader?.let { d = d.withHeader(it) }
                             details = d
+                            // MeeTube optimization: warm top 2 videos for instant click-to-play
+                            StreamCache.prefetchAll(p.videos.take(2).map { it.id })
                         }
                         .onFailure {
                             details = d
@@ -155,6 +206,7 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
                 .onSuccess { p ->
                     shorts = p.videos
                     shortsNext = p.next
+                    StreamCache.prefetchAll(p.videos.take(2).map { it.id })
                 }
             shortsLoading = false
         }
@@ -249,6 +301,24 @@ fun ChannelTabStrip(selected: ChannelTab, onSelect: (ChannelTab) -> Unit, modifi
 }
 
 @Composable
+private fun ChannelSortStrip(selected: ChannelVideoSort, onSelect: (ChannelVideoSort) -> Unit) {
+    val entries = ChannelVideoSort.entries
+    val selectedIndex = entries.indexOf(selected).coerceAtLeast(0)
+    LiquidGlassSliderTabs(
+        options = entries.map { it.label },
+        selectedIndex = selectedIndex,
+        onSelect = { idx -> entries.getOrNull(idx)?.let(onSelect) },
+        backdrop = LocalGlassBackdrop.current,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        height = 34.dp,
+        fontSize = 11.5.sp,
+        accentSelectedText = true,
+    )
+}
+
+@Composable
 fun ChannelScreen(
     state: ChannelState,
     contentPadding: PaddingValues,
@@ -258,14 +328,25 @@ fun ChannelScreen(
     onMessage: (String) -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
-    val list = rememberLazyListState()
-    val nearEnd by remember {
+    // Separate LazyListState per tab preserves exact scroll position when switching tabs (MeeTube Section.scroll)
+    val videosListState = rememberLazyListState()
+    val shortsListState = rememberLazyListState()
+    val liveListState = rememberLazyListState()
+    val communityListState = rememberLazyListState()
+    val list = when (state.activeTab) {
+        ChannelTab.Videos -> videosListState
+        ChannelTab.Shorts -> shortsListState
+        ChannelTab.Live -> liveListState
+        ChannelTab.Community -> communityListState
+    }
+
+    val nearEnd by remember(list) {
         derivedStateOf { (list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.layoutInfo.totalItemsCount - 4 }
     }
     LaunchedEffect(nearEnd, state.activeTab, state.videos.size, state.shorts.size) {
         if (!nearEnd) return@LaunchedEffect
         when (state.activeTab) {
-            ChannelTab.Videos -> if (state.videos.isNotEmpty()) state.loadMore()
+            ChannelTab.Videos -> if (state.videos.isNotEmpty() && state.sort == ChannelVideoSort.Latest) state.loadMore()
             ChannelTab.Shorts -> if (state.shorts.isNotEmpty()) state.loadMoreShorts()
             else -> {}
         }
@@ -296,121 +377,133 @@ fun ChannelScreen(
                 d == null -> Box(Modifier.fillMaxWidth().padding(top = top + 60.dp), Alignment.Center) {
                     CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(36.dp))
                 }
-                else -> LazyColumn(state = list, contentPadding = contentPadding.withTop(top)) {
-                    item(key = "header") {
-                        AnimatedVisibility(
-                            visible = true,
-                            enter = fadeIn(tween(260, easing = Motion.Emphasized)) +
-                                slideInVertically(tween(320, easing = Motion.Emphasized)) { it / 8 },
-                        ) {
-                            Column(Modifier.padding(horizontal = 16.dp)) {
-                                if (d.banner != null) {
-                                    Thumbnail(d.banner, Modifier.fillMaxWidth().aspectRatio(5.6f), radius = 12)
-                                    Spacer(Modifier.height(16.dp))
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    ChannelAvatar(d.avatar, d.name, size = 76)
-                                    Spacer(Modifier.width(14.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        ChannelNameWithBadge(d.name, verified = d.verified, maxLines = 2)
-                                        d.handle?.let { handle ->
-                                            Spacer(Modifier.height(2.dp))
-                                            Text("@$handle", color = c.onSurfaceVariant, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                        channelStatLine(d.subscribers, d.videoCount).takeIf { it.isNotBlank() }?.let { stats ->
-                                            Text(stats, color = c.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                else -> PullToRefresh(
+                    enabled = true,
+                    refreshing = state.refreshing,
+                    onRefresh = state::refresh,
+                    topPadding = top,
+                ) {
+                    LazyColumn(state = list, contentPadding = contentPadding.withTop(top)) {
+                        item(key = "header") {
+                            AnimatedVisibility(
+                                visible = true,
+                                enter = fadeIn(tween(260, easing = Motion.Emphasized)) +
+                                    slideInVertically(tween(320, easing = Motion.Emphasized)) { it / 8 },
+                            ) {
+                                Column(Modifier.padding(horizontal = 16.dp)) {
+                                    if (d.banner != null) {
+                                        Thumbnail(d.banner, Modifier.fillMaxWidth().aspectRatio(5.6f), radius = 12)
+                                        Spacer(Modifier.height(16.dp))
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        ChannelAvatar(d.avatar, d.name, size = 76)
+                                        Spacer(Modifier.width(14.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            ChannelNameWithBadge(d.name, verified = d.verified, maxLines = 2)
+                                            d.handle?.let { handle ->
+                                                Spacer(Modifier.height(2.dp))
+                                                Text("@$handle", color = c.onSurfaceVariant, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            channelStatLine(d.subscribers, d.videoCount).takeIf { it.isNotBlank() }?.let { stats ->
+                                                Text(stats, color = c.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                            }
                                         }
                                     }
-                                }
-                                state.subscribed?.let { subscribed ->
-                                    Spacer(Modifier.height(14.dp))
-                                    ChannelSubscribeButton(subscribed) { state.toggleSubscribe(onMessage) }
-                                }
-                                if (d.description.isNotBlank()) {
-                                    Spacer(Modifier.height(12.dp))
-                                    Text(d.description, color = c.onSurfaceVariant, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    state.subscribed?.let { subscribed ->
+                                        Spacer(Modifier.height(14.dp))
+                                        ChannelSubscribeButton(subscribed) { state.toggleSubscribe(onMessage) }
+                                    }
+                                    if (d.description.isNotBlank()) {
+                                        Spacer(Modifier.height(12.dp))
+                                        Text(d.description, color = c.onSurfaceVariant, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
                         }
-                    }
-                    item(key = "tabs") {
-                        ChannelTabStrip(selected = state.activeTab, onSelect = { state.selectTab(it) })
-                    }
-                    when (state.activeTab) {
-                        ChannelTab.Videos -> {
-                            items(state.videos, key = { it.id }) { video ->
-                                VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.animateItem())
-                            }
-                            if (state.loading || state.hasMore) item {
-                                Box(Modifier.fillMaxWidth().padding(28.dp), Alignment.Center) {
-                                    CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
-                                }
-                            }
+                        item(key = "tabs") {
+                            ChannelTabStrip(selected = state.activeTab, onSelect = { state.selectTab(it) })
                         }
-                        ChannelTab.Shorts -> {
-                            if (state.shortsLoading && state.shorts.isEmpty()) {
-                                item {
-                                    Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) {
-                                        CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
+                        when (state.activeTab) {
+                            ChannelTab.Videos -> {
+                                if (state.videos.size > 1) {
+                                    item(key = "sort") {
+                                        ChannelSortStrip(selected = state.sort, onSelect = { state.selectSort(it) })
                                     }
                                 }
-                            } else if (state.shorts.isEmpty()) {
-                                item {
-                                    EmptyState(
-                                        Icons.Rounded.CloudOff,
-                                        "No Shorts yet",
-                                        "This channel hasn't posted any Shorts.",
-                                    )
+                                items(state.sortedVideos, key = { it.id }) { video ->
+                                    VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.animateItem())
                                 }
-                            } else {
-                                items(state.shorts.chunked(3), key = { row -> row.first().id }) { row ->
-                                    ShortsRow(row, onOpenShort, Modifier.animateItem())
-                                }
-                                if (state.shortsLoading) item {
+                                if (state.loading || (state.hasMore && state.sort == ChannelVideoSort.Latest)) item {
                                     Box(Modifier.fillMaxWidth().padding(28.dp), Alignment.Center) {
                                         CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
                                     }
                                 }
                             }
-                        }
-                        ChannelTab.Live -> {
-                            if (state.liveLoading) {
-                                item {
-                                    Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) {
-                                        CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
+                            ChannelTab.Shorts -> {
+                                if (state.shortsLoading && state.shorts.isEmpty()) {
+                                    item {
+                                        Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) {
+                                            CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
+                                        }
                                     }
-                                }
-                            } else if (state.liveVideos.isEmpty()) {
-                                item {
-                                    EmptyState(
-                                        Icons.Rounded.CloudOff,
-                                        "No live streams",
-                                        "This channel has no active live streams or past live broadcasts.",
-                                    )
-                                }
-                            } else {
-                                items(state.liveVideos, key = { it.id }) { video ->
-                                    VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.animateItem())
+                                } else if (state.shorts.isEmpty()) {
+                                    item {
+                                        EmptyState(
+                                            Icons.Rounded.CloudOff,
+                                            "No Shorts yet",
+                                            "This channel hasn't posted any Shorts.",
+                                        )
+                                    }
+                                } else {
+                                    items(state.shorts.chunked(3), key = { row -> row.first().id }) { row ->
+                                        ShortsRow(row, onOpenShort, Modifier.animateItem())
+                                    }
+                                    if (state.shortsLoading) item {
+                                        Box(Modifier.fillMaxWidth().padding(28.dp), Alignment.Center) {
+                                            CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        ChannelTab.Community -> {
-                            if (state.communityLoading) {
-                                item {
-                                    Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) {
-                                        CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
+                            ChannelTab.Live -> {
+                                if (state.liveLoading) {
+                                    item {
+                                        Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) {
+                                            CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
+                                        }
+                                    }
+                                } else if (state.liveVideos.isEmpty()) {
+                                    item {
+                                        EmptyState(
+                                            Icons.Rounded.CloudOff,
+                                            "No live streams",
+                                            "This channel has no active live streams or past live broadcasts.",
+                                        )
+                                    }
+                                } else {
+                                    items(state.liveVideos, key = { it.id }) { video ->
+                                        VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.animateItem())
                                     }
                                 }
-                            } else if (state.communityPosts.isEmpty()) {
-                                item {
-                                    EmptyState(
-                                        Icons.Rounded.CloudOff,
-                                        "No community posts",
-                                        "This channel hasn't posted anything to their community tab yet.",
-                                    )
+                            }
+                            ChannelTab.Community -> {
+                                if (state.communityLoading) {
+                                    item {
+                                        Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) {
+                                            CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
+                                        }
+                                    }
+                                } else if (state.communityPosts.isEmpty()) {
+                                    item {
+                                        EmptyState(
+                                            Icons.Rounded.CloudOff,
+                                            "No community posts",
+                                            "This channel hasn't posted anything to their community tab yet.",
+                                        )
+                                    }
+                                } else {
+                                    items(state.communityPosts, key = { it.id }) { post -> CommunityCard(post) }
                                 }
-                            } else {
-                                items(state.communityPosts, key = { it.id }) { post -> CommunityCard(post) }
                             }
                         }
                     }
