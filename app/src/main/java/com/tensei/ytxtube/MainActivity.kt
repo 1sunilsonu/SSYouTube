@@ -219,13 +219,9 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // Detect if a native/shader crash killed the app during the previous startup
-        val bootPrefs = getSharedPreferences("startup_guard", MODE_PRIVATE)
-        val crashedDuringLastBoot = bootPrefs.getBoolean("boot_in_progress", false)
-        bootPrefs.edit().putBoolean("boot_in_progress", true).commit()
-        if (crashedDuringLastBoot) {
-            GlassQuality.setEnabled(false)
-        }
+        // Clear any old safe-mode flag and ensure Liquid Glass stays enabled according to user settings
+        getSharedPreferences("startup_guard", MODE_PRIVATE).edit().clear().apply()
+        GlassQuality.setEnabled(GlassSettings.enabled)
 
         try {
             SessionWarmup.init(this)
@@ -239,15 +235,11 @@ class MainActivity : ComponentActivity() {
             ) {
                 notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
-            val shouldPlayWelcome = savedInstanceState == null && !ColdStartSplashState.hasPlayed && !crashedDuringLastBoot
+            val shouldPlayWelcome = savedInstanceState == null && !ColdStartSplashState.hasPlayed
             if (shouldPlayWelcome) {
                 ColdStartSplashState.hasPlayed = true
             }
             setContent {
-                LaunchedEffect(Unit) {
-                    delay(1500)
-                    bootPrefs.edit().putBoolean("boot_in_progress", false).apply()
-                }
                 YtxTubeTheme {
                     Box(modifier = Modifier.fillMaxSize()) {
                         YtxTubeApp()
@@ -258,7 +250,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } catch (t: Throwable) {
-            bootPrefs.edit().putBoolean("boot_in_progress", false).commit()
             showCrashReportScreen(t.stackTraceToString())
         }
     }
