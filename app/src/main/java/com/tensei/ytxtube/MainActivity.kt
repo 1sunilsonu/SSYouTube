@@ -175,7 +175,7 @@ class MainActivity : ComponentActivity() {
 
     private fun showCrashReportScreen(trace: String) {
         val prefs = getSharedPreferences("crash_log", MODE_PRIVATE)
-        prefs.edit().remove("last_crash").commit()
+        prefs.edit().remove("last_crash").apply()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -189,9 +189,14 @@ class MainActivity : ComponentActivity() {
             setPadding(0, 0, 0, 24)
         }
         val retryBtn = Button(this).apply {
-            text = "Continue to App"
+            text = "Open Cleanly"
             setOnClickListener {
-                recreate()
+                startActivity(
+                    Intent(this@MainActivity, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+                finish()
             }
         }
         val scroll = ScrollView(this).apply {
@@ -219,9 +224,8 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // Clear any old safe-mode flag and ensure Liquid Glass stays enabled according to user settings
         getSharedPreferences("startup_guard", MODE_PRIVATE).edit().clear().apply()
-        GlassQuality.setEnabled(GlassSettings.enabled)
+        runCatching { GlassQuality.setEnabled(GlassSettings.enabled) }
 
         try {
             SessionWarmup.init(this)
