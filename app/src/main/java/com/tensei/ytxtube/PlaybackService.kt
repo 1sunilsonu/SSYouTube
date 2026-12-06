@@ -19,8 +19,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.dash.manifest.AdaptationSet
@@ -68,7 +66,6 @@ class PlaybackService : MediaSessionService() {
             .setTrackSelector(
                 DefaultTrackSelector(
                     this,
-                    // MeeTube ABR tuning: 5s stable buffer before upswitch, 62.5s midpoint downswitch window
                     AdaptiveTrackSelection.Factory(
                         5_000,
                         62_500,
@@ -85,8 +82,6 @@ class PlaybackService : MediaSessionService() {
             )
             .setLoadControl(
                 DefaultLoadControl.Builder()
-                    // MeeTube buffer & TTFF tuning: 500ms first-frame gate, 1500ms rebuffer gate,
-                    // 50s-75s forward runway, 20s keyframe back-buffer for instant rewind seeks.
                     .setAllocator(DefaultAllocator(true, 64 * 1024))
                     .setBufferDurationsMs(50_000, 75_000, 500, 1_500)
                     .setBackBuffer(20_000, true)
@@ -107,7 +102,6 @@ class PlaybackService : MediaSessionService() {
             .setSeekForwardIncrementMs(10_000)
             .build()
 
-        // MeeTube keep-codec optimization: reuse flushed hardware decoders across video opens
         player.setForegroundMode(true)
 
         val openApp = PendingIntent.getActivity(
@@ -423,10 +417,8 @@ private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
 
 @OptIn(UnstableApi::class)
 private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory {
-    private val dataSourceFactory: DataSource.Factory = DefaultDataSource.Factory(
-        context,
-        OkHttpDataSource.Factory(Net.client).setUserAgent(Net.USER_AGENT),
-    )
+    // Share disk MediaCache with Shorts so init segments, seeks, and replays hit local storage
+    private val dataSourceFactory: DataSource.Factory = MediaCache.dataSourceFactory(context)
     private val fallback = DefaultMediaSourceFactory(dataSourceFactory)
 
     override fun setDrmSessionManagerProvider(provider: DrmSessionManagerProvider): MediaSource.Factory =
