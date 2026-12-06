@@ -122,7 +122,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -335,7 +334,6 @@ fun YtxTubeApp() {
 
     val pageBackdrop = rememberLayerBackdrop()
     val playerBackdrop = rememberLayerBackdrop()
-    val combinedGlassBackdrop = rememberCombinedBackdrop(pageBackdrop, playerBackdrop)
 
     val rootView = LocalView.current
     DisposableEffect(player.isPlaying) {
@@ -539,7 +537,6 @@ fun YtxTubeApp() {
     val showPlayer by remember {
         derivedStateOf { player.current != null && (player.expanded || morph.dragging || morph.progress.isRunning || morph.progress.value > 0f) }
     }
-    val activeGlassBackdrop = if (showPlayer || showFullscreen) combinedGlassBackdrop else pageBackdrop
     BoxWithConstraints(Modifier.fillMaxSize().background(c.surface)) {
         val stageAspect = player.stageAspect
         val stageTopPx = with(density) {
@@ -598,7 +595,7 @@ fun YtxTubeApp() {
         CompositionLocalProvider(
             LocalVideoSurface provides if (pip.active) NoVideoSurface else sharedSurface,
             LocalPictureInPicture provides pip,
-            LocalGlassBackdrop provides activeGlassBackdrop,
+            LocalGlassBackdrop provides pageBackdrop,
             LocalVideoMenu provides { optionsFor = it },
             LocalChannelOpener provides { url ->
                 player.expanded = false
@@ -611,10 +608,16 @@ fun YtxTubeApp() {
                     .fillMaxSize()
                     .layerBackdrop(pageBackdrop)
                     .background(c.surface)
-                    .graphicsLayer {
-                        rotationY = appFlipRotation.value
-                        cameraDistance = 16f
-                    }
+                    .then(
+                        if (appFlipRotation.value != 0f) {
+                            Modifier.graphicsLayer {
+                                rotationY = appFlipRotation.value
+                                cameraDistance = 16f
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 AnimatedContent(
                     targetState = tab,
@@ -624,9 +627,9 @@ fun YtxTubeApp() {
                         .fillMaxHeight(),
                     transitionSpec = {
                         if (reduced) fadeIn(snap()) togetherWith fadeOut(snap())
-                        else (fadeIn(tween(Motion.PageEnterMs, easing = Motion.Emphasized)) +
-                            slideInVertically(tween(Motion.PageRiseMs, easing = Motion.Emphasized)) { (it / 35).coerceIn(8, 24) }) togetherWith
-                            fadeOut(tween(Motion.PageExitMs))
+                        else (fadeIn(tween(170, easing = FastOutSlowInEasing)) +
+                            slideInVertically(tween(190, easing = FastOutSlowInEasing)) { (it / 45).coerceIn(6, 16) }) togetherWith
+                            fadeOut(tween(120))
                     },
                     label = "tabs",
                 ) { t ->
@@ -683,8 +686,8 @@ fun YtxTubeApp() {
 
                 AnimatedVisibility(
                     visible = openSearch,
-                    enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(340, easing = Motion.Emphasized)) { it } + fadeIn(tween(120)),
-                    exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(300, easing = Motion.Emphasized)) { it } + fadeOut(tween(220)),
+                    enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(110)),
+                    exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(150)),
                 ) {
                     SearchScreen(
                         search,
@@ -696,8 +699,8 @@ fun YtxTubeApp() {
 
                 AnimatedVisibility(
                     visible = openPlaylist != null,
-                    enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(340, easing = Motion.Emphasized)) { it } + fadeIn(tween(120)),
-                    exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(300, easing = Motion.Emphasized)) { it } + fadeOut(tween(220)),
+                    enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(110)),
+                    exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(150)),
                 ) {
                     val pl = openPlaylist
                     val feed = playlistFeed
@@ -716,8 +719,8 @@ fun YtxTubeApp() {
 
                 AnimatedVisibility(
                     visible = openAllSubscriptions,
-                    enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(340, easing = Motion.Emphasized)) { it } + fadeIn(tween(120)),
-                    exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(300, easing = Motion.Emphasized)) { it } + fadeOut(tween(220)),
+                    enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(110)),
+                    exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(150)),
                 ) {
                     AllSubscriptionsScreen(
                         channels = lib.channels,
@@ -728,8 +731,8 @@ fun YtxTubeApp() {
 
                 AnimatedVisibility(
                     visible = openChannel != null,
-                    enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(340, easing = Motion.Emphasized)) { it } + fadeIn(tween(120)),
-                    exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(300, easing = Motion.Emphasized)) { it } + fadeOut(tween(220)),
+                    enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(110)),
+                    exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(150)),
                 ) {
                     channelState?.let { ch ->
                         ChannelScreen(
@@ -748,8 +751,8 @@ fun YtxTubeApp() {
 
                 AnimatedVisibility(
                     visible = openSettings,
-                    enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(340, easing = Motion.Emphasized)) { it } + fadeIn(tween(120)),
-                    exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(300, easing = Motion.Emphasized)) { it } + fadeOut(tween(220)),
+                    enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(110)),
+                    exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(150)),
                 ) {
                     SettingsScreen(
                         onBack = { openSettings = false },
@@ -757,12 +760,12 @@ fun YtxTubeApp() {
                         onSignedOut = { lib.reset(); lib.home.refresh(); player.refreshAccountState() },
                         onAccountSwitched = {
                             scope.launch {
-                                appFlipRotation.animateTo(90f, tween(240, easing = androidx.compose.animation.core.FastOutLinearInEasing))
+                                appFlipRotation.animateTo(90f, tween(200, easing = androidx.compose.animation.core.FastOutLinearInEasing))
                                 lib.reset()
                                 lib.home.refresh()
                                 player.refreshAccountState()
                                 appFlipRotation.snapTo(-90f)
-                                appFlipRotation.animateTo(0f, tween(300, easing = androidx.compose.animation.core.LinearOutSlowInEasing))
+                                appFlipRotation.animateTo(0f, tween(240, easing = androidx.compose.animation.core.LinearOutSlowInEasing))
                             }
                         },
                         contentPadding = PaddingValues(bottom = navBottom),
@@ -782,7 +785,7 @@ fun YtxTubeApp() {
                     LiquidMiniPlayer(
                         player,
                         onExpand = { player.expanded = true },
-                        showVideo = !showPlayer && !showFullscreen,
+                        showVideo = false,
                         backdrop = pageBackdrop,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -805,7 +808,7 @@ fun YtxTubeApp() {
                                     if (dismiss.value > 0f) {
                                         if (dismiss.value > dismissDistance || velocity > 800f) {
                                             scope.launch {
-                                                if (!reduced) dismiss.animateTo(dismissDistance * 2.2f, tween(200, easing = Motion.Emphasized))
+                                                if (!reduced) dismiss.animateTo(dismissDistance * 2.2f, tween(170, easing = FastOutSlowInEasing))
                                                 player.close()
                                             }
                                         } else {
@@ -869,8 +872,8 @@ fun YtxTubeApp() {
             val showBottomBar = !openSettings && shortsEntry == null && !pip.active && (tab != Tab.Shorts || !isShortsCommentsOpen)
             AnimatedVisibility(
                 visible = showBottomBar,
-                enter = slideInVertically(tween(260, easing = Motion.Emphasized)) { it } + fadeIn(tween(160)),
-                exit = slideOutVertically(tween(200, easing = Motion.Emphasized)) { it } + fadeOut(tween(140)),
+                enter = slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(130)),
+                exit = slideOutVertically(tween(170, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(110)),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(start = 16.dp, end = 16.dp, bottom = stackBottom + NavLift)
@@ -951,26 +954,26 @@ fun YtxTubeApp() {
 
             AnimatedVisibility(
                 visible = player.sheet == PlayerSheet.Settings,
-                enter = fadeIn(tween(180, easing = Motion.Emphasized)),
-                exit = fadeOut(tween(150)),
+                enter = fadeIn(tween(160, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(130)),
             ) {
-                PlayerSettingsSheet(player, activeGlassBackdrop, onDismiss = { player.sheet = null })
+                PlayerSettingsSheet(player, playerBackdrop, onDismiss = { player.sheet = null })
             }
 
             AnimatedVisibility(
                 visible = player.sheet == PlayerSheet.Speed,
-                enter = fadeIn(tween(180, easing = Motion.Emphasized)),
-                exit = fadeOut(tween(150)),
+                enter = fadeIn(tween(160, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(130)),
             ) {
-                SpeedSheet(player, activeGlassBackdrop, onDismiss = { player.sheet = null })
+                SpeedSheet(player, playerBackdrop, onDismiss = { player.sheet = null })
             }
 
             AnimatedVisibility(
                 visible = player.sheet == PlayerSheet.Audio,
-                enter = fadeIn(tween(180, easing = Motion.Emphasized)),
-                exit = fadeOut(tween(150)),
+                enter = fadeIn(tween(160, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(130)),
             ) {
-                AudioTrackSheet(player, activeGlassBackdrop, onDismiss = { player.sheet = null })
+                AudioTrackSheet(player, playerBackdrop, onDismiss = { player.sheet = null })
             }
 
             player.downloadFor?.let { video ->
@@ -988,8 +991,8 @@ fun YtxTubeApp() {
             val showDownloadPill = (Downloads.busy || downloadNotice != null) && !downloadBannerDismissed && !showFullscreen
             AnimatedVisibility(
                 visible = showDownloadPill,
-                enter = slideInVertically(tween(280, easing = Motion.Emphasized)) { it } + fadeIn(),
-                exit = slideOutVertically(tween(200, easing = Motion.Emphasized)) { it } + fadeOut(),
+                enter = slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it } + fadeIn(),
+                exit = slideOutVertically(tween(170, easing = FastOutSlowInEasing)) { it } + fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = navTop + (if (hasMini) MiniHeight + MiniGap else 0.dp) + 8.dp)
@@ -1002,7 +1005,7 @@ fun YtxTubeApp() {
                     busy = Downloads.busy,
                     progress = Downloads.progress,
                     statusMessage = downloadNotice,
-                    backdrop = activeGlassBackdrop,
+                    backdrop = pageBackdrop,
                     onOpenDownloads = {
                         tab = Tab.Downloads
                         if (showPlayer) player.expanded = false
