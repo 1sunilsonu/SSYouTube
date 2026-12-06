@@ -124,7 +124,6 @@ internal object HomeFeedCache {
         }
     }
 
-    /** MeeTube FeedCache.clear(): wipes disk snapshots on account switch / sign-out. */
     fun clear(context: Context? = null) {
         runCatching {
             val p = prefs(context) ?: return
@@ -446,12 +445,12 @@ class LibraryData(scope: CoroutineScope) {
     )
 
     private suspend fun fetchFreshQueryVideos(query: String, targetCount: Int, skipPages: Int = 0): List<VideoItem> {
-        val page1 = withTimeoutOrNull(3_500L) {
+        val page1 = withTimeoutOrNull(3_000L) {
             runCatching { YouTube.searchPage(query, null) }.getOrNull()
         } ?: return emptyList()
 
         if (skipPages > 0 && page1.next != null) {
-            val page2 = withTimeoutOrNull(2_800L) {
+            val page2 = withTimeoutOrNull(2_400L) {
                 runCatching { YouTube.searchPage(query, page1.next) }.getOrNull()
             }
             val unseen2 = page2?.videos?.filterNot { SeenFeedStore.isSeen(it.id) }.orEmpty()
@@ -459,25 +458,7 @@ class LibraryData(scope: CoroutineScope) {
         }
 
         val unseen1 = page1.videos.filterNot { SeenFeedStore.isSeen(it.id) }
-        if (unseen1.size >= targetCount || page1.next == null) {
-            return if (unseen1.isNotEmpty()) unseen1.shuffled() else page1.videos.shuffled()
-        }
-        val page2 = withTimeoutOrNull(2_500L) {
-            runCatching { YouTube.searchPage(query, page1.next) }.getOrNull()
-        }
-        val unseen2 = page2?.videos?.filterNot { SeenFeedStore.isSeen(it.id) }.orEmpty()
-        val combined = unseen1 + unseen2
-        return if (combined.isNotEmpty()) combined.shuffled() else (page1.videos + page2?.videos.orEmpty()).shuffled()
-    }
-
-    private suspend fun fetchRelatedForWatched(videoId: String): List<VideoItem> {
-        return withTimeoutOrNull(3_500L) {
-            runCatching {
-                val related = YouTube.details(videoId).related.filter { !it.isLive }
-                val unseen = related.filterNot { SeenFeedStore.isSeen(it.id) }
-                if (unseen.isNotEmpty()) unseen.shuffled() else related.shuffled()
-            }.getOrDefault(emptyList())
-        }.orEmpty()
+        return if (unseen1.isNotEmpty()) unseen1.shuffled() else page1.videos.shuffled()
     }
 
     private suspend fun loadYouTubeStyleHome(next: String?): FeedPage {
@@ -493,43 +474,27 @@ class LibraryData(scope: CoroutineScope) {
         val searches = SearchHistory.queries
 
         return coroutineScope {
-            val pickedWatched = if (watched.isNotEmpty()) {
-                val idx = seed % watched.size
-                val primary = watched[idx]
-                val secondary = watched.filter { it.id != primary.id }.shuffled().take(1)
-                listOf(primary) + secondary
-            } else emptyList()
-
-            val relatedDefs = pickedWatched.map { entry ->
-                async { fetchRelatedForWatched(entry.id).take(10) }
-            }
-
+            // Lightweight topic query instead of heavy StreamInfo extraction so network stays free for user playback
             val watchTopicQuery = if (watched.isNotEmpty()) {
-                val entry = watched[(seed / 2) % watched.size]
+                val entry = watched[seed % watched.size]
                 if (seed % 2 == 0 && entry.channel.isNotBlank()) entry.channel else entry.topic
             } else null
 
             val watchTopicDef = async {
                 if (!watchTopicQuery.isNullOrBlank()) {
-                    fetchFreshQueryVideos(watchTopicQuery, 8, skipPages = seed % 2).take(8)
+                    fetchFreshQueryVideos(watchTopicQuery, 10, skipPages = seed % 2).take(10)
                 } else emptyList()
             }
 
-            val searchQueriesToUse = when {
-                searches.isEmpty() -> emptyList()
-                searches.size == 1 -> listOf(searches[0])
-                else -> {
-                    val s1 = searches[seed % searches.size]
-                    val s2 = searches[(seed + 3) % searches.size]
-                    listOf(s1, s2).distinct()
-                }
-            }
-            val searchDefs = searchQueriesToUse.mapIndexed { idx, sq ->
-                async { fetchFreshQueryVideos(sq, 8, skipPages = (seed + idx) % 2).take(8) }
+            val searchQuery = if (searches.isNotEmpty()) searches[seed % searches.size] else null
+            val searchDef = async {
+                if (!searchQuery.isNullOrBlank()) {
+                    fetchFreshQueryVideos(searchQuery, 10, skipPages = seed % 2).take(10)
+                } else emptyList()
             }
 
             val trendingDef = async {
-                withTimeoutOrNull(3_500L) {
+                withTimeoutOrNull(3_200L) {
                     runCatching {
                         val raw = if (Account.signedIn && pageNum == 1) {
                             InnerTube.homeFeed(null).videos
@@ -537,12 +502,12 @@ class LibraryData(scope: CoroutineScope) {
                             YouTube.trending(null).videos
                         }
                         val unseen = raw.filterNot { SeenFeedStore.isSeen(it.id) }
-                        (if (unseen.isNotEmpty()) unseen else raw).shuffled().take(10)
+                        (if (unseen.isNotEmpty()) unseen else raw).shuffled().take(12)
                     }.getOrDefault(emptyList())
                 }.orEmpty()
             }
 
-            val indiaCount = if (watched.isEmpty() && searches.isEmpty()) 3 else 2
+            val indiaCount = if (watched.isEmpty() && searches.isEmpty()) 2 else 1
             val startIdx = (seed * indiaCount) % indianDiscoveryQueries.size
             val pickedIndiaQueries = (0 until indiaCount).map { offset ->
                 indianDiscoveryQueries[(startIdx + offset * 5) % indianDiscoveryQueries.size]
@@ -551,9 +516,8 @@ class LibraryData(scope: CoroutineScope) {
                 async { fetchFreshQueryVideos(q, 10, skipPages = (seed + idx) % 2).take(10) }
             }
 
-            val relatedLists = relatedDefs.map { it.await() }
             val watchTopicVideos = watchTopicDef.await()
-            val searchLists = searchDefs.map { it.await() }
+            val searchVideos = searchDef.await()
             val trendingVideos = trendingDef.await()
             val discoveryLists = discoveryDefs.map { it.await() }
 
@@ -567,14 +531,9 @@ class LibraryData(scope: CoroutineScope) {
 
             val maxRows = 14
             for (i in 0 until maxRows) {
-                for (sqList in searchLists) {
-                    addUnique(sqList.getOrNull(i))
-                }
-                for (rel in relatedLists) {
-                    addUnique(rel.getOrNull(i))
-                }
-                addUnique(watchTopicVideos.getOrNull(i))
                 addUnique(trendingVideos.getOrNull(i))
+                addUnique(watchTopicVideos.getOrNull(i))
+                addUnique(searchVideos.getOrNull(i))
                 for (disc in discoveryLists) {
                     addUnique(disc.getOrNull(i))
                 }
@@ -652,10 +611,10 @@ fun FeedList(
         if (feed.generation > 1 || filterScrollKey != null) list.scrollToItem(0)
     }
 
-    // MeeTube optimization: warm the top 2 visible cards' streams 350ms after scroll settles
+    // Warm the top 2 visible cards' streams 150ms after scroll settles
     LaunchedEffect(list.isScrollInProgress, listVideos.size) {
         if (!list.isScrollInProgress && listVideos.isNotEmpty()) {
-            delay(350L)
+            delay(150L)
             if (list.isScrollInProgress) return@LaunchedEffect
             val validIds = listVideos.mapTo(HashSet()) { it.id }
             val visibleIds = list.layoutInfo.visibleItemsInfo
