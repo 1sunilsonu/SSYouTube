@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,12 +49,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 val LocalChannelOpener = staticCompositionLocalOf<(String) -> Unit> { {} }
+
+internal fun normalizeChannelUrl(raw: String): String {
+    val trimmed = raw.trim()
+    return when {
+        trimmed.startsWith("http://") || trimmed.startsWith("https://") ->
+            trimmed.replace("https://music.youtube.com/", "https://www.youtube.com/")
+        trimmed.startsWith("@") -> "https://www.youtube.com/$trimmed"
+        trimmed.startsWith("UC") && !trimmed.contains('/') -> "https://www.youtube.com/channel/$trimmed"
+        trimmed.startsWith("/") -> "https://www.youtube.com$trimmed"
+        else -> "https://www.youtube.com/$trimmed"
+    }
+}
 
 enum class ChannelTab(val label: String) {
     Videos("Videos"),
@@ -69,7 +80,9 @@ enum class ChannelVideoSort(val label: String) {
 }
 
 @Stable
-class ChannelState(val url: String, private val scope: CoroutineScope) {
+class ChannelState(rawUrl: String, private val scope: CoroutineScope) {
+    val url: String = normalizeChannelUrl(rawUrl)
+
     var details by mutableStateOf<ChannelDetails?>(null)
         private set
     var videos by mutableStateOf<List<VideoItem>>(emptyList())
@@ -137,11 +150,11 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
                     if (Account.signedIn) launch { subscribed = runCatching { InnerTube.channelSubscribed(d.id) }.getOrNull() }
                     runCatching { YouTube.channelVideos(d, null) }
                         .onSuccess { p ->
-                            videos = p.videos
+                            videos = p.videos.distinctBy { it.id }
                             next = p.next
                             p.channelHeader?.let { d = d.withHeader(it) }
                             details = d
-                            StreamCache.prefetchAll(p.videos.take(2).map { it.id })
+                            StreamCache.prefetchAll(videos.take(2).map { it.id })
                         }
                     when (activeTab) {
                         ChannelTab.Shorts -> loadShorts()
@@ -165,12 +178,11 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
                     if (Account.signedIn) launch { subscribed = runCatching { InnerTube.channelSubscribed(d.id) }.getOrNull() }
                     runCatching { YouTube.channelVideos(d, null) }
                         .onSuccess { p ->
-                            videos = p.videos
+                            videos = p.videos.distinctBy { it.id }
                             next = p.next
                             p.channelHeader?.let { d = d.withHeader(it) }
                             details = d
-                            // MeeTube optimization: warm top 2 videos for instant click-to-play
-                            StreamCache.prefetchAll(p.videos.take(2).map { it.id })
+                            StreamCache.prefetchAll(videos.take(2).map { it.id })
                         }
                         .onFailure {
                             details = d
@@ -188,10 +200,10 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
         scope.launch {
             runCatching { YouTube.channelLive(d, null) }
                 .onSuccess { p ->
-                    liveVideos = p.videos.ifEmpty { videos.filter { it.isLive } }
+                    liveVideos = p.videos.ifEmpty { videos.filter { it.isLive } }.distinctBy { it.id }
                 }
                 .onFailure {
-                    liveVideos = videos.filter { it.isLive }
+                    liveVideos = videos.filter { it.isLive }.distinctBy { it.id }
                 }
             liveLoading = false
         }
@@ -204,9 +216,9 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
         scope.launch {
             runCatching { YouTube.channelShorts(d, null) }
                 .onSuccess { p ->
-                    shorts = p.videos
+                    shorts = p.videos.distinctBy { it.id }
                     shortsNext = p.next
-                    StreamCache.prefetchAll(p.videos.take(2).map { it.id })
+                    StreamCache.prefetchAll(shorts.take(2).map { it.id })
                 }
             shortsLoading = false
         }
@@ -234,7 +246,7 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
         scope.launch {
             runCatching { YouTube.channelCommunity(d, null) }
                 .onSuccess { p ->
-                    communityPosts = p.posts
+                    communityPosts = p.posts.distinctBy { it.id }
                 }
                 .onFailure {
                     communityPosts = emptyList()
@@ -272,32 +284,21 @@ class ChannelState(val url: String, private val scope: CoroutineScope) {
 
 @Composable
 fun ChannelTabStrip(selected: ChannelTab, onSelect: (ChannelTab) -> Unit, modifier: Modifier = Modifier) {
-    val c = MaterialTheme.colorScheme
     val entries = ChannelTab.entries
     val selectedIndex = entries.indexOf(selected).coerceAtLeast(0)
-    val stripBackdrop = rememberLayerBackdrop()
-    Box(
+    // Use null backdrop inside LazyColumn items to avoid nested layerBackdrop GPU crash
+    LiquidGlassSliderTabs(
+        options = entries.map { it.label },
+        selectedIndex = selectedIndex,
+        onSelect = { idx -> entries.getOrNull(idx)?.let(onSelect) },
+        backdrop = null,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp),
-    ) {
-        Box(
-            Modifier
-                .matchParentSize()
-                .clip(CircleShape)
-                .layerBackdrop(stripBackdrop)
-                .background(c.surfaceContainerHigh),
-        )
-        LiquidGlassSliderTabs(
-            options = entries.map { it.label },
-            selectedIndex = selectedIndex,
-            onSelect = { idx -> entries.getOrNull(idx)?.let(onSelect) },
-            backdrop = stripBackdrop,
-            height = 40.dp,
-            fontSize = 12.5.sp,
-            accentSelectedText = true,
-        )
-    }
+        height = 40.dp,
+        fontSize = 12.5.sp,
+        accentSelectedText = true,
+    )
 }
 
 @Composable
@@ -308,7 +309,7 @@ private fun ChannelSortStrip(selected: ChannelVideoSort, onSelect: (ChannelVideo
         options = entries.map { it.label },
         selectedIndex = selectedIndex,
         onSelect = { idx -> entries.getOrNull(idx)?.let(onSelect) },
-        backdrop = LocalGlassBackdrop.current,
+        backdrop = null,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -328,7 +329,6 @@ fun ChannelScreen(
     onMessage: (String) -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
-    // Separate LazyListState per tab preserves exact scroll position when switching tabs (MeeTube Section.scroll)
     val videosListState = rememberLazyListState()
     val shortsListState = rememberLazyListState()
     val liveListState = rememberLazyListState()
@@ -387,8 +387,8 @@ fun ChannelScreen(
                         item(key = "header") {
                             AnimatedVisibility(
                                 visible = true,
-                                enter = fadeIn(tween(260, easing = Motion.Emphasized)) +
-                                    slideInVertically(tween(320, easing = Motion.Emphasized)) { it / 8 },
+                                enter = fadeIn(tween(220, easing = Motion.Emphasized)) +
+                                    slideInVertically(tween(260, easing = Motion.Emphasized)) { it / 8 },
                             ) {
                                 Column(Modifier.padding(horizontal = 16.dp)) {
                                     if (d.banner != null) {
@@ -430,10 +430,10 @@ fun ChannelScreen(
                                         ChannelSortStrip(selected = state.sort, onSelect = { state.selectSort(it) })
                                     }
                                 }
-                                items(state.sortedVideos, key = { it.id }) { video ->
-                                    VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.animateItem())
+                                itemsIndexed(state.sortedVideos, key = { idx, video -> "cv_${idx}_${video.id}" }) { _, video ->
+                                    VideoCard(video, onClick = { onOpen(video) })
                                 }
-                                if (state.loading || (state.hasMore && state.sort == ChannelVideoSort.Latest)) item {
+                                if (state.loading || (state.hasMore && state.sort == ChannelVideoSort.Latest)) item(key = "cv_loader") {
                                     Box(Modifier.fillMaxWidth().padding(28.dp), Alignment.Center) {
                                         CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
                                     }
@@ -441,13 +441,13 @@ fun ChannelScreen(
                             }
                             ChannelTab.Shorts -> {
                                 if (state.shortsLoading && state.shorts.isEmpty()) {
-                                    item {
+                                    item(key = "cs_loader_init") {
                                         Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) {
                                             CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
                                         }
                                     }
                                 } else if (state.shorts.isEmpty()) {
-                                    item {
+                                    item(key = "cs_empty") {
                                         EmptyState(
                                             Icons.Rounded.CloudOff,
                                             "No Shorts yet",
@@ -455,10 +455,11 @@ fun ChannelScreen(
                                         )
                                     }
                                 } else {
-                                    items(state.shorts.chunked(3), key = { row -> row.first().id }) { row ->
-                                        ShortsRow(row, onOpenShort, Modifier.animateItem())
+                                    val chunkedShorts = state.shorts.chunked(3)
+                                    itemsIndexed(chunkedShorts, key = { idx, row -> "cs_row_${idx}_${row.first().id}" }) { _, row ->
+                                        ShortsRow(row, onOpenShort)
                                     }
-                                    if (state.shortsLoading) item {
+                                    if (state.shortsLoading) item(key = "cs_loader_more") {
                                         Box(Modifier.fillMaxWidth().padding(28.dp), Alignment.Center) {
                                             CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
                                         }
@@ -467,13 +468,13 @@ fun ChannelScreen(
                             }
                             ChannelTab.Live -> {
                                 if (state.liveLoading) {
-                                    item {
+                                    item(key = "cl_loader") {
                                         Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) {
                                             CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
                                         }
                                     }
                                 } else if (state.liveVideos.isEmpty()) {
-                                    item {
+                                    item(key = "cl_empty") {
                                         EmptyState(
                                             Icons.Rounded.CloudOff,
                                             "No live streams",
@@ -481,20 +482,20 @@ fun ChannelScreen(
                                         )
                                     }
                                 } else {
-                                    items(state.liveVideos, key = { it.id }) { video ->
-                                        VideoCard(video, onClick = { onOpen(video) }, modifier = Modifier.animateItem())
+                                    itemsIndexed(state.liveVideos, key = { idx, video -> "cl_${idx}_${video.id}" }) { _, video ->
+                                        VideoCard(video, onClick = { onOpen(video) })
                                     }
                                 }
                             }
                             ChannelTab.Community -> {
                                 if (state.communityLoading) {
-                                    item {
+                                    item(key = "cc_loader") {
                                         Box(Modifier.fillMaxWidth().padding(48.dp), Alignment.Center) {
                                             CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
                                         }
                                     }
                                 } else if (state.communityPosts.isEmpty()) {
-                                    item {
+                                    item(key = "cc_empty") {
                                         EmptyState(
                                             Icons.Rounded.CloudOff,
                                             "No community posts",
@@ -502,7 +503,9 @@ fun ChannelScreen(
                                         )
                                     }
                                 } else {
-                                    items(state.communityPosts, key = { it.id }) { post -> CommunityCard(post) }
+                                    itemsIndexed(state.communityPosts, key = { idx, post -> "cc_${idx}_${post.id}" }) { _, post ->
+                                        CommunityCard(post)
+                                    }
                                 }
                             }
                         }
@@ -518,12 +521,12 @@ private fun ChannelSubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
     val container by animateColorAsState(
         targetValue = if (subscribed) c.secondaryContainer else c.onSurface,
-        animationSpec = tween(240, easing = Motion.Emphasized),
+        animationSpec = tween(220, easing = Motion.Emphasized),
         label = "subscribeContainer",
     )
     val content by animateColorAsState(
         targetValue = if (subscribed) c.onSecondaryContainer else c.surface,
-        animationSpec = tween(240, easing = Motion.Emphasized),
+        animationSpec = tween(220, easing = Motion.Emphasized),
         label = "subscribeContent",
     )
     Row(
