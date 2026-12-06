@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -113,19 +114,24 @@ fun glassSpec(
     refractionAmount: Dp = 22.dp,
     shadow: Shadow? = Shadow.Default,
     highlight: Highlight? = Highlight.Default,
-    innerShadow: InnerShadow? = InnerShadow.Default.copy(radius = 6.dp, alpha = 0.14f),
+    innerShadow: InnerShadow? = null,
     chromaticAberration: Boolean = false,
-): GlassSpec = GlassSpec(
-    shape = shape,
-    tint = if (GlassQuality.effectsSupported) tint else tint.copy(alpha = 1f),
-    blur = blur.coerceAtMost(12.dp),
-    refractionHeight = refractionHeight.coerceAtMost(16.dp),
-    refractionAmount = refractionAmount.coerceAtMost(26.dp),
-    shadow = shadow,
-    highlight = highlight,
-    innerShadow = innerShadow,
-    chromaticAberration = chromaticAberration,
-)
+): GlassSpec {
+    val supported = GlassQuality.effectsSupported
+    return remember(shape, tint, blur, refractionHeight, refractionAmount, shadow, highlight, innerShadow, chromaticAberration, supported) {
+        GlassSpec(
+            shape = shape,
+            tint = if (supported) tint else tint.copy(alpha = 1f),
+            blur = blur.coerceAtMost(10.dp),
+            refractionHeight = refractionHeight.coerceAtMost(14.dp),
+            refractionAmount = refractionAmount.coerceAtMost(22.dp),
+            shadow = shadow,
+            highlight = highlight,
+            innerShadow = innerShadow,
+            chromaticAberration = chromaticAberration,
+        )
+    }
+}
 
 fun Modifier.liquidGlass(backdrop: Backdrop, spec: GlassSpec): Modifier =
     if (GlassQuality.effectsSupported) {
