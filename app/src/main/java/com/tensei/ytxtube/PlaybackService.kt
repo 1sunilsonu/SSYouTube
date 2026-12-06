@@ -17,7 +17,6 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
@@ -37,7 +36,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.media3.exoplayer.source.SingleSampleMediaSource
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -45,13 +44,8 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.YoutubeProgressiveDashManifestCreator
 import org.schabi.newpipe.extractor.stream.Stream
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.ByteArrayInputStream
 import java.util.concurrent.Executors
-
-
-
-
 
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
@@ -62,25 +56,26 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
 
+        val heapBudget = (Runtime.getRuntime().maxMemory() / 3L)
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
+        val targetBufferBytes = minOf(192 * 1024 * 1024, heapBudget)
+
         val sources = YouTubeMediaSourceFactory(this)
         val player = ExoPlayer.Builder(this, SyncedRenderersFactory(this))
             .setMediaSourceFactory(sources)
             .setBandwidthMeter(PlaybackBandwidth.get())
-
-
             .setTrackSelector(
                 DefaultTrackSelector(
                     this,
+                    // MeeTube ABR tuning: 5s stable buffer before upswitch, 62.5s midpoint downswitch window
                     AdaptiveTrackSelection.Factory(
- 1_000,
- 25_000,
- 25_000,
- 0.85f,
+                        5_000,
+                        62_500,
+                        AdaptiveTrackSelection.DEFAULT_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS,
+                        AdaptiveTrackSelection.DEFAULT_BANDWIDTH_FRACTION,
                     ),
                 ).apply {
-
-
-
                     setParameters(
                         buildUponParameters()
                             .setAllowVideoMixedDecoderSupportAdaptiveness(true)
@@ -88,16 +83,14 @@ class PlaybackService : MediaSessionService() {
                     )
                 },
             )
-
-
             .setLoadControl(
                 DefaultLoadControl.Builder()
-                    // Start after a quarter second, keep a 30 s runway and a 10 s rewind
-                    // buffer. The old 15 s/50 s/1 s policy is what made every open sit on
-                    // a spinner before the first frame.
-                    .setAllocator(androidx.media3.exoplayer.upstream.DefaultAllocator(true, 64 * 1024))
-                    .setBufferDurationsMs(2_500, 30_000, 250, 750)
-                    .setBackBuffer(10_000, false)
+                    // MeeTube buffer & TTFF tuning: 500ms first-frame gate, 1500ms rebuffer gate,
+                    // 50s-75s forward runway, 20s keyframe back-buffer for instant rewind seeks.
+                    .setAllocator(DefaultAllocator(true, 64 * 1024))
+                    .setBufferDurationsMs(50_000, 75_000, 500, 1_500)
+                    .setBackBuffer(20_000, true)
+                    .setTargetBufferBytes(targetBufferBytes)
                     .setPrioritizeTimeOverSizeThresholds(true)
                     .build(),
             )
@@ -106,15 +99,17 @@ class PlaybackService : MediaSessionService() {
                     .setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                     .build(),
- true,
+                true,
             )
             .setHandleAudioBecomingNoisy(true)
-
-
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .build()
+
+        // MeeTube keep-codec optimization: reuse flushed hardware decoders across video opens
+        player.setForegroundMode(true)
+
         val openApp = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -123,7 +118,6 @@ class PlaybackService : MediaSessionService() {
         player.setVideoFrameMetadataListener { _, releaseTimeNs, _, _ -> AvSync.onFrameReleased(releaseTimeNs) }
         player.addListener(SponsorSkipper(player))
         player.addListener(SpeedKeeper(player))
-
 
         if (AudioOnly.enabled) {
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -143,8 +137,6 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-
-
         pauseAllPlayersAndStopSelf()
     }
 
@@ -163,11 +155,6 @@ class PlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
-    
-
-
-
-
     private inner class SessionCallback : MediaSession.Callback {
         override fun onAddMediaItems(
             mediaSession: MediaSession,
@@ -178,7 +165,6 @@ class PlaybackService : MediaSessionService() {
                 val local = item.requestMetadata.mediaUri?.takeIf { it.scheme == "file" }
                     ?: item.mediaMetadata.extras?.getString("local_uri")?.let(Uri::parse)
                 if (local != null) {
-
                     item.buildUpon()
                         .setUri(local)
                         .setMediaMetadata(
@@ -189,6 +175,7 @@ class PlaybackService : MediaSessionService() {
                         .build()
                 } else {
                     val info = StreamCache.getOrLoad(item.mediaId)
+                    Net.prewarmMediaConnection()
                     item.buildUpon()
                         .setUri(YouTube.watchUrl(item.mediaId))
                         .setMediaMetadata(
@@ -205,23 +192,13 @@ class PlaybackService : MediaSessionService() {
     }
 }
 
-
 object StreamRecovery {
-
     var recovering by mutableStateOf<String?>(null)
         internal set
-
 
     var failed by mutableStateOf<Pair<String, String>?>(null)
         internal set
 }
-
-
-
-
-
-
-
 
 @OptIn(UnstableApi::class)
 private class StreamRecoverer(
@@ -266,10 +243,6 @@ private class StreamRecoverer(
         }
     }
 
-    
-
-
-
     private fun resume(item: MediaItem, positionMs: Long) {
         val index = player.currentMediaItemIndex
         player.addMediaSource(index + 1, sources.createMediaSource(item))
@@ -282,14 +255,6 @@ private class StreamRecoverer(
         const val PROGRESS_MS = 30_000L
     }
 }
-
-
-
-
-
-
-
-
 
 @OptIn(UnstableApi::class)
 private class WatchTimeReporter(private val player: ExoPlayer) : Player.Listener {
@@ -339,7 +304,6 @@ private class WatchTimeReporter(private val player: ExoPlayer) : Player.Listener
         if (oldPosition.mediaItemIndex == newPosition.mediaItemIndex && player.isPlaying) stretchFrom = newPosition.positionMs
     }
 
-
     fun finish() {
         main.removeCallbacks(tick)
         if (stretchFrom != null && player.currentMediaItem?.mediaId == videoId) endStretch(player.currentPosition)
@@ -377,7 +341,6 @@ private class WatchTimeReporter(private val player: ExoPlayer) : Player.Listener
         schedule()
     }
 
-
     private fun send(playing: Boolean, final: Boolean) {
         val s = session ?: return
         if (starts.isEmpty() && !final) return
@@ -398,11 +361,6 @@ private class WatchTimeReporter(private val player: ExoPlayer) : Player.Listener
     }
 }
 
-
-
-
-
-
 private class SpeedKeeper(private val player: ExoPlayer) : Player.Listener {
     private var videoId: String? = null
 
@@ -413,14 +371,6 @@ private class SpeedKeeper(private val player: ExoPlayer) : Player.Listener {
         player.setPlaybackSpeed(PlaybackSpeed.forNewVideo)
     }
 }
-
-
-
-
-
-
-
-
 
 @OptIn(UnstableApi::class)
 private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
@@ -447,7 +397,6 @@ private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
     }
 
     private fun skip(videoId: String, segment: SponsorBlock.Segment) {
-
         if (!SponsorBlock.enabled || segment.action != SponsorBlock.Action.Auto) return
         if (player.currentMediaItem?.mediaId != videoId) return
         if (player.currentPosition > segment.endMs - 500) return
@@ -472,12 +421,6 @@ private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
     }
 }
 
-
-
-
-
-
-
 @OptIn(UnstableApi::class)
 private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory {
     private val dataSourceFactory: DataSource.Factory = DefaultDataSource.Factory(
@@ -498,16 +441,12 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
         buildSource(mediaItem)
 
     private fun buildSource(mediaItem: MediaItem): MediaSource {
-
         if (mediaItem.localConfiguration?.uri?.scheme == "file") {
             return fallback.createMediaSource(mediaItem)
         }
         val info = StreamCache.get(mediaItem.mediaId) ?: return fallback.createMediaSource(mediaItem)
         val isLive = info.streamType == org.schabi.newpipe.extractor.stream.StreamType.LIVE_STREAM
         val hlsUrl = info.hlsUrl?.ifBlank { null }
-        // HLS is a live fallback only. A VOD HLS manifest carries just YouTube's default audio
-        // track, so using it for normal videos silently ignored both the picked language and the
-        // picked quality. VOD goes through the generated DASH/progressive path below.
         if (isLive && !hlsUrl.isNullOrBlank()) {
             Log.i("YTXTube", "media source ${mediaItem.mediaId}: playing live HLS stream from $hlsUrl")
             return HlsMediaSource.Factory(dataSourceFactory).createMediaSource(
@@ -520,7 +459,6 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
         }
         val picked = StreamSelection.pick(info)
 
-        // Nothing separable or muxed was extracted: HLS is still better than a black screen.
         if (picked.video == null && picked.muxed == null && !hlsUrl.isNullOrBlank()) {
             Log.i("YTXTube", "media source ${mediaItem.mediaId}: no progressive streams, falling back to HLS")
             return HlsMediaSource.Factory(dataSourceFactory).createMediaSource(
@@ -549,28 +487,18 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
         val audio = picked.audio
         return when {
             video != null && audio != null -> MergingMediaSource(
- true,
- true,
+                true,
+                true,
                 source(video, info.duration, mediaItem),
                 source(audio, info.duration, mediaItem),
             )
             picked.muxed != null -> source(picked.muxed, info.duration, mediaItem)
-
-
             else -> fallback.createMediaSource(mediaItem)
         }
     }
 
-    
-
-
-
-
     private fun adaptiveVideo(info: org.schabi.newpipe.extractor.stream.StreamInfo, mediaItem: MediaItem): MediaSource? {
         val durationSec = info.duration.takeIf { it > 0 } ?: return null
-        // Build the ladder up to what the link itself could carry and let ExoPlayer's
-        // bandwidth meter choose the starting rung. It starts conservatively and climbs
-        // as real throughput is measured, so fast connections still reach high quality.
         val maxTier = NetworkSpeed.linkHeight()
         val ladder = StreamSelection.autoLadder(info, maxTier)
         val manifests = ladder.mapNotNull { stream ->
