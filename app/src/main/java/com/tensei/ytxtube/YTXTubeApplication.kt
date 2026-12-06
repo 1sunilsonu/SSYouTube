@@ -21,70 +21,50 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         appContext = applicationContext
+        TvMode.init(this)
+        LanguageSettings.init(this)
+        GlassQuality.init(this)
+        GlassSettings.init(this)
+        NetworkSpeed.init(this)
+        PlaybackBandwidth.init(this)
+        NewPipe.init(NewPipeDownloader.instance)
 
-        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            runCatching {
-                getSharedPreferences("crash_log", MODE_PRIVATE)
-                    .edit()
-                    .putString("last_crash", throwable.stackTraceToString().take(2000))
-                    .commit()
-            }
-            defaultHandler?.uncaughtException(thread, throwable)
-        }
+        val poTokenGenerator = PoTokenGenerator()
+        poTokenGenerator.initialize()
+        YoutubeStreamExtractor.setPoTokenProvider(YtxPoTokenProvider(poTokenGenerator))
 
-        try {
-            TvMode.init(this)
-            LanguageSettings.init(this)
-            GlassQuality.init(this)
-            GlassSettings.init(this)
-            NetworkSpeed.init(this)
-            PlaybackBandwidth.init(this)
-            NewPipe.init(NewPipeDownloader.instance)
+        YoutubeStreamExtractor.setFetchIosClient(true)
+        HdrItags.install()
+        ThemeSettings.init(this)
+        HdrSupport.init(this)
+        QualityPreference.init(this)
+        PlaybackSpeed.init(this)
+        AudioOnly.init(this)
+        AudioTrackPreference.init(this)
+        CaptionPreference.init(this)
+        VideoGestureSettings.init(this)
+        PlayerControlSettings.init(this)
+        PipSettings.init(this)
+        MiniPlayerSettings.init(this)
+        ResumeStore.init(this)
+        Account.init(this)
+        SponsorBlock.init(this)
+        SearchHistory.init(this)
+        Downloads.init(this)
 
-            runCatching {
-                val poTokenGenerator = PoTokenGenerator()
-                poTokenGenerator.initialize()
-                YoutubeStreamExtractor.setPoTokenProvider(YtxPoTokenProvider(poTokenGenerator))
-            }
+        SessionWarmup.init(this)
 
-            YoutubeStreamExtractor.setFetchIosClient(true)
-            HdrItags.install()
-            ThemeSettings.init(this)
-            HdrSupport.init(this)
-            QualityPreference.init(this)
-            PlaybackSpeed.init(this)
-            AudioOnly.init(this)
-            AudioTrackPreference.init(this)
-            CaptionPreference.init(this)
-            VideoGestureSettings.init(this)
-            PlayerControlSettings.init(this)
-            PipSettings.init(this)
-            MiniPlayerSettings.init(this)
-            ResumeStore.init(this)
-            Account.init(this)
-            SponsorBlock.init(this)
-            SearchHistory.init(this)
-            Downloads.init(this)
-            SessionWarmup.init(this)
-
-            getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(
-                object : android.net.ConnectivityManager.NetworkCallback() {
-                    private var last: android.net.Network? = null
-                    override fun onAvailable(network: android.net.Network) {
-                        if (last != null && last != network) {
-                            StreamCache.invalidateAll()
-                        }
-                        last = network
+        getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(
+            object : android.net.ConnectivityManager.NetworkCallback() {
+                private var last: android.net.Network? = null
+                override fun onAvailable(network: android.net.Network) {
+                    if (last != null && last != network) {
+                        StreamCache.invalidateAll()
                     }
-                },
-            )
-        } catch (t: Throwable) {
-            getSharedPreferences("crash_log", MODE_PRIVATE)
-                .edit()
-                .putString("last_crash", t.stackTraceToString().take(2000))
-                .commit()
-        }
+                    last = network
+                }
+            },
+        )
     }
 
     override fun onTrimMemory(level: Int) {
@@ -104,7 +84,6 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         .crossfade(false)
         .allowHardware(true)
         .allowRgb565(true)
-        .respectCacheHeaders(false)
         .memoryCache {
             MemoryCache.Builder(this)
                 .maxSizePercent(0.30)
@@ -113,7 +92,7 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         .diskCache {
             DiskCache.Builder()
                 .directory(cacheDir.resolve("image_cache"))
-                .maxSizeBytes(180L * 1024 * 1024)
+                .maxSizeBytes(150L * 1024 * 1024)
                 .build()
         }
         .build()
