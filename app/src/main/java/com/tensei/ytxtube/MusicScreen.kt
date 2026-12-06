@@ -3,9 +3,6 @@ package com.tensei.ytxtube
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,8 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,7 +23,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -37,12 +31,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Search
@@ -56,7 +48,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -75,9 +66,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -86,8 +75,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.size.Precision
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -102,6 +92,46 @@ fun isMusicTrack(video: VideoItem): Boolean {
         t.contains("ft.") || t.contains("remix") || t.contains("album") ||
         t.contains("track") || ch.contains("vevo") || ch.contains("records") ||
         ch.contains("music") || ch.contains("topic") || video.durationSec in 60..720
+}
+
+@Composable
+private fun MusicSquareArt(
+    modelUrl: String?,
+    contentDescription: String?,
+    sizePx: Int = 320,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val request = remember(modelUrl, sizePx, context) {
+        modelUrl?.takeIf { it.isNotBlank() }?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(sizePx, sizePx)
+                .precision(Precision.INEXACT)
+                .crossfade(false)
+                .allowHardware(true)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .build()
+        }
+    }
+    if (request != null) {
+        AsyncImage(
+            model = request,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier,
+        )
+    } else {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            Icon(
+                Icons.Rounded.MusicNote,
+                contentDescription = contentDescription,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(28.dp),
+            )
+        }
+    }
 }
 
 @Stable
@@ -130,12 +160,9 @@ class MusicFeedState(private val scope: CoroutineScope) {
                 coroutineScope {
                     val signedIn = Account.signedIn
 
-
                     val homeDeferred = async {
                         runCatching { InnerTube.musicHome() }.getOrDefault(emptyList())
                     }
-
-
 
                     val historyDeferred = async {
                         val network = if (signedIn) {
@@ -151,7 +178,6 @@ class MusicFeedState(private val scope: CoroutineScope) {
                                 )
                             }
                     }
-
 
                     val likedDeferred = async {
                         if (signedIn) {
@@ -192,7 +218,6 @@ fun MusicScreen(
     val scope = rememberCoroutineScope()
     val state = remember { MusicFeedState(scope) }
 
-
     val listState = remember { androidx.compose.foundation.lazy.LazyListState() }
     var lastScrollSignal by remember { mutableIntStateOf(scrollToTop) }
     LaunchedEffect(scrollToTop) {
@@ -202,7 +227,6 @@ fun MusicScreen(
         }
     }
 
-
     LaunchedEffect(state.loading, state.recentPlays.size, state.likedTracks.size, state.shelves.size) {
         if (!state.loading) listState.scrollToItem(0, 0)
     }
@@ -210,13 +234,11 @@ fun MusicScreen(
 
     var trackOptionsFor by remember { mutableStateOf<VideoItem?>(null) }
 
-
     var isSearching by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var searchLoading by remember { mutableStateOf(false) }
     var searchSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
-
 
     var mix by remember { mutableStateOf<MusicShelfItem?>(null) }
     var mixSongs by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
@@ -229,7 +251,7 @@ fun MusicScreen(
         mixLoading = true
         scope.launch {
             runCatching { InnerTube.musicItemSongs(item) }
-                .onSuccess { if (mix == item) mixSongs = it }
+                .onSuccess { if (mix == item) mixSongs = it.distinctBy { s -> s.id } }
                 .onFailure { if (mix == item) mixError = YouTube.friendlyError(it) }
             if (mix == item) mixLoading = false
         }
@@ -252,8 +274,6 @@ fun MusicScreen(
         listState.scrollToItem(0, 0)
     }
 
-    val isDark = isDarkTheme()
-    val isAmoled = ThemeSettings.mode == "amoled"
     val c = MaterialTheme.colorScheme
     val signedIn = Account.signedIn
 
@@ -307,7 +327,7 @@ fun MusicScreen(
                     searchLoading = true
                     scope.launch {
                         runCatching {
-                            searchResults = YouTube.searchMusic(q)
+                            searchResults = YouTube.searchMusic(q).distinctBy { it.id }
                         }
                         searchLoading = false
                     }
@@ -325,14 +345,13 @@ fun MusicScreen(
                 contentPadding = contentPadding,
             )
         } else {
-            val headerBackdrop = rememberLayerBackdrop()
-            var headerHeight by remember { mutableIntStateOf(0) }
-            val density = LocalDensity.current
-            Box(Modifier.fillMaxSize()) {
-                Box(Modifier.fillMaxSize().layerBackdrop(headerBackdrop)) {
-                    Column(Modifier.fillMaxSize()) {
-                        Spacer(Modifier.height(with(density) { headerHeight.toDp() }))
-                        when {
+            // Simple Column layout avoids nested layerBackdrop crash and eliminates per-frame backdrop capture
+            Column(Modifier.fillMaxSize()) {
+                MusicScreenHeader(
+                    onSearch = { isSearching = true },
+                    onAccount = onAccount,
+                )
+                when {
                     state.loading && state.shelves.isEmpty() && state.recentPlays.isEmpty() -> {
                         Box(
                             modifier = Modifier
@@ -367,7 +386,6 @@ fun MusicScreen(
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(24.dp),
                         ) {
-
                             if (state.recentPlays.isNotEmpty()) {
                                 item(key = "section_recent_plays") {
                                     MusicSectionHeader(
@@ -380,7 +398,7 @@ fun MusicScreen(
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                         modifier = Modifier.padding(top = 10.dp),
                                     ) {
-                                        itemsIndexed(state.recentPlays, key = { _, video -> "recent_" + video.id }) { index, video ->
+                                        itemsIndexed(state.recentPlays, key = { idx, video -> "recent_${idx}_${video.id}" }) { index, video ->
                                             MusicTrackSquareCard(
                                                 video = video,
                                                 onClick = { onOpenQueue(state.recentPlays, index) },
@@ -390,7 +408,6 @@ fun MusicScreen(
                                     }
                                 }
                             }
-
 
                             if (state.likedTracks.isNotEmpty()) {
                                 item(key = "section_liked_music") {
@@ -404,7 +421,7 @@ fun MusicScreen(
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                         modifier = Modifier.padding(top = 10.dp),
                                     ) {
-                                        itemsIndexed(state.likedTracks, key = { _, video -> "liked_" + video.id }) { index, video ->
+                                        itemsIndexed(state.likedTracks, key = { idx, video -> "liked_${idx}_${video.id}" }) { index, video ->
                                             MusicTrackSquareCard(
                                                 video = video,
                                                 onClick = { onOpenQueue(state.likedTracks, index) },
@@ -415,8 +432,7 @@ fun MusicScreen(
                                 }
                             }
 
-
-                            items(state.shelves, key = { "shelf_" + it.title }) { shelf ->
+                            itemsIndexed(state.shelves, key = { idx, shelf -> "shelf_${idx}_${shelf.title}" }) { _, shelf ->
                                 val directTracks = remember(shelf) {
                                     shelf.items
                                         .filter { it.videoId != null && it.browseId.isNullOrEmpty() && it.playlistId.isNullOrEmpty() }
@@ -433,7 +449,7 @@ fun MusicScreen(
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                         modifier = Modifier.padding(top = 10.dp),
                                     ) {
-                                        items(shelf.items, key = { "item_" + (it.videoId ?: it.browseId ?: it.title) }) { item ->
+                                        itemsIndexed(shelf.items, key = { iIdx, item -> "item_${iIdx}_${item.videoId ?: item.browseId ?: item.title}" }) { _, item ->
                                             MusicShelfCard(
                                                 item = item,
                                                 onClick = {
@@ -442,12 +458,9 @@ fun MusicScreen(
                                                         item.browseId.isNullOrEmpty() &&
                                                         item.playlistId.isNullOrEmpty()
                                                     if (isTrack && direct != null) {
-
-
                                                         val index = directTracks.indexOfFirst { it.id == direct.id }
                                                         onOpenQueue(directTracks, if (index >= 0) index else 0)
                                                     } else {
-
                                                         loadMix(item)
                                                     }
                                                 },
@@ -473,18 +486,8 @@ fun MusicScreen(
                         }
                     }
                 }
-                    }
-                }
-                CompositionLocalProvider(LocalGlassBackdrop provides headerBackdrop) {
-                    MusicScreenHeader(
-                        onSearch = { isSearching = true },
-                        onAccount = onAccount,
-                        modifier = Modifier.onSizeChanged { headerHeight = it.height },
-                    )
-                }
             }
         }
-
 
         mix?.let { selected ->
             MusicMixScreen(
@@ -617,7 +620,6 @@ fun MusicTrackOptionsSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 32.dp),
         ) {
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -628,10 +630,10 @@ fun MusicTrackOptionsSheet(
                         .clip(RoundedCornerShape(10.dp))
                         .background(c.surfaceContainerHighest),
                 ) {
-                    AsyncImage(
-                        model = highResMusicThumbnail(track.thumbnail) ?: sharpenFeedThumbnail(null, track.id),
+                    MusicSquareArt(
+                        modelUrl = highResMusicThumbnail(track.thumbnail) ?: sharpenFeedThumbnail(null, track.id),
                         contentDescription = track.title,
-                        contentScale = ContentScale.Crop,
+                        sizePx = 160,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -658,7 +660,6 @@ fun MusicTrackOptionsSheet(
 
             Spacer(Modifier.height(20.dp))
 
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -684,7 +685,6 @@ fun MusicTrackOptionsSheet(
                     color = c.onSurface,
                 )
             }
-
 
             Row(
                 modifier = Modifier
@@ -718,7 +718,6 @@ fun MusicTrackOptionsSheet(
                     )
                 }
             }
-
 
             Row(
                 modifier = Modifier
@@ -768,10 +767,10 @@ private fun MusicShelfCard(
                 .clip(RoundedCornerShape(14.dp))
                 .background(c.surfaceContainerHighest),
         ) {
-            AsyncImage(
-                model = highResMusicThumbnail(item.thumbnail),
+            MusicSquareArt(
+                modelUrl = highResMusicThumbnail(item.thumbnail),
                 contentDescription = item.title,
-                contentScale = ContentScale.Crop,
+                sizePx = 320,
                 modifier = Modifier.fillMaxSize(),
             )
 
@@ -821,8 +820,8 @@ private fun MusicTrackSquareCard(
         modifier = Modifier
             .width(152.dp)
             .clip(RoundedCornerShape(14.dp))
-            .pressable(pressedScale = 0.96f) { onClick() }
-            .prefetchOnPress(video.id),
+            .prefetchOnPress(video.id)
+            .pressable(pressedScale = 0.96f) { onClick() },
     ) {
         Box(
             modifier = Modifier
@@ -830,10 +829,10 @@ private fun MusicTrackSquareCard(
                 .clip(RoundedCornerShape(14.dp))
                 .background(c.surfaceContainerHighest),
         ) {
-            AsyncImage(
-                model = highResMusicThumbnail(video.thumbnail) ?: sharpenFeedThumbnail(null, video.id),
+            MusicSquareArt(
+                modelUrl = highResMusicThumbnail(video.thumbnail) ?: sharpenFeedThumbnail(null, video.id),
                 contentDescription = video.title,
-                contentScale = ContentScale.Crop,
+                sizePx = 320,
                 modifier = Modifier.fillMaxSize(),
             )
 
@@ -901,7 +900,6 @@ private fun DedicatedMusicSearchView(
             .background(if (isAmoled) Color.Black else c.surface)
             .statusBarsPadding(),
     ) {
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -994,7 +992,6 @@ private fun DedicatedMusicSearchView(
             }
         }
 
-
         when {
             loading -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1007,7 +1004,7 @@ private fun DedicatedMusicSearchView(
                     contentPadding = contentPadding,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    item {
+                    item(key = "sr_header") {
                         Text(
                             "Top Results",
                             fontFamily = RoundedHeavy,
@@ -1017,7 +1014,7 @@ private fun DedicatedMusicSearchView(
                             color = c.onSurfaceVariant,
                         )
                     }
-                    itemsIndexed(results, key = { _, video -> "sr_" + video.id }) { index, video ->
+                    itemsIndexed(results, key = { idx, video -> "sr_${idx}_${video.id}" }) { index, video ->
                         MusicSearchResultRow(
                             video = video,
                             onClick = { onOpenTrack(video, index) },
@@ -1031,7 +1028,7 @@ private fun DedicatedMusicSearchView(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = contentPadding,
                 ) {
-                    items(suggestions) { sugg ->
+                    itemsIndexed(suggestions, key = { idx, sugg -> "sug_${idx}_$sugg" }) { _, sugg ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1060,13 +1057,12 @@ private fun DedicatedMusicSearchView(
                 }
             }
             else -> {
-
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = contentPadding,
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    item {
+                    item(key = "trending_header") {
                         Text(
                             "Trending Music Searches",
                             fontFamily = RoundedHeavy,
@@ -1076,7 +1072,7 @@ private fun DedicatedMusicSearchView(
                             color = c.onSurfaceVariant,
                         )
                     }
-                    item {
+                    item(key = "trending_tags") {
                         val trendingTags = listOf(
                             "The Weeknd", "Taylor Swift", "Kendrick Lamar",
                             "Billie Eilish", "Drake", "Coldplay",
@@ -1086,7 +1082,7 @@ private fun DedicatedMusicSearchView(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            items(trendingTags) { tag ->
+                            items(trendingTags, key = { "tag_$it" }) { tag ->
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(16.dp))
@@ -1128,6 +1124,7 @@ private fun MusicSearchResultRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .prefetchOnPress(video.id)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1138,10 +1135,10 @@ private fun MusicSearchResultRow(
                 .clip(RoundedCornerShape(10.dp))
                 .background(c.surfaceContainerHighest),
         ) {
-            AsyncImage(
-                model = video.thumbnail ?: sharpenFeedThumbnail(null, video.id),
+            MusicSquareArt(
+                modelUrl = video.thumbnail ?: sharpenFeedThumbnail(null, video.id),
                 contentDescription = video.title,
-                contentScale = ContentScale.Crop,
+                sizePx = 160,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -1201,10 +1198,6 @@ private fun MusicSearchResultRow(
     }
 }
 
-
-
-
-
 @Composable
 private fun MusicMixScreen(
     item: MusicShelfItem,
@@ -1219,6 +1212,10 @@ private fun MusicMixScreen(
     onOptions: (VideoItem) -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
+    val fallbackThumb = remember(item) {
+        highResMusicThumbnail(item.thumbnail)
+            ?: item.videoId?.takeIf { it.isNotBlank() }?.let { sharpenFeedThumbnail(null, it) }
+    }
     Box(
         Modifier
             .fillMaxSize()
@@ -1249,11 +1246,10 @@ private fun MusicMixScreen(
                         .clip(RoundedCornerShape(16.dp))
                         .background(c.surfaceContainerHighest),
                 ) {
-                    AsyncImage(
-                        model = highResMusicThumbnail(item.thumbnail)
-                            ?: sharpenFeedThumbnail(null, item.videoId.orEmpty()),
+                    MusicSquareArt(
+                        modelUrl = fallbackThumb,
                         contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
+                        sizePx = 240,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -1318,7 +1314,7 @@ private fun MusicMixScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = contentPadding,
                 ) {
-                    itemsIndexed(songs, key = { _, song -> "mix_" + song.id }) { index, song ->
+                    itemsIndexed(songs, key = { idx, song -> "mix_${idx}_${song.id}" }) { index, song ->
                         MusicMixSongRow(
                             index = index,
                             song = song,
@@ -1346,6 +1342,7 @@ private fun MusicMixSongRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .prefetchOnPress(song.id)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1363,10 +1360,10 @@ private fun MusicMixSongRow(
                 .clip(RoundedCornerShape(10.dp))
                 .background(c.surfaceContainerHighest),
         ) {
-            AsyncImage(
-                model = highResMusicThumbnail(song.thumbnail) ?: sharpenFeedThumbnail(null, song.id),
+            MusicSquareArt(
+                modelUrl = highResMusicThumbnail(song.thumbnail) ?: sharpenFeedThumbnail(null, song.id),
                 contentDescription = song.title,
-                contentScale = ContentScale.Crop,
+                sizePx = 150,
                 modifier = Modifier.fillMaxSize(),
             )
         }
