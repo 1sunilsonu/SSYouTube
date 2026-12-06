@@ -2,8 +2,6 @@ package com.tensei.ytxtube
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
-import android.view.KeyEvent
 import android.view.TextureView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
@@ -18,11 +16,10 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,8 +33,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -45,31 +42,26 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Comment
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,11 +71,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -104,11 +96,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
-import androidx.media3.exoplayer.dash.DashMediaSource
-import androidx.media3.exoplayer.dash.manifest.DashManifestParser
-import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.YoutubeProgressiveDashManifestCreator
-import org.schabi.newpipe.extractor.stream.Stream
-import java.io.ByteArrayInputStream
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -133,9 +120,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.schabi.newpipe.extractor.stream.Stream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import kotlin.math.absoluteValue
-
 
 @Stable
 private class ShortsFeedState(
@@ -371,7 +358,6 @@ fun ShortsScreen(
         overlayWasPlaying = false
     }
 
-
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
             // The pause/play overlay follows playWhenReady, not isPlaying. While
@@ -420,6 +406,7 @@ fun ShortsScreen(
     val currentId = current?.id
     LaunchedEffect(currentId) {
         if (currentId == null) return@LaunchedEffect
+        SessionWarmup.onPlaybackRequested()
         SeenShorts.markSeen(context, currentId)
         loading = true
         exo.pause()
@@ -442,7 +429,10 @@ fun ShortsScreen(
             val count = withContext(Dispatchers.IO) { fetchDislikeCount(currentId) }
             if (current?.id == currentId) dislikes = count
         }
-        val loaded = withContext(Dispatchers.IO) {
+
+        // Fast-path: if already cached/preloaded, attach MediaSource immediately without thread-hop delay
+        val fastCached = StreamCache.get(currentId)
+        val loaded = fastCached ?: withContext(Dispatchers.IO) {
             runCatching { StreamCache.getOrLoad(currentId) }.getOrNull()
         }
         info = loaded
@@ -481,12 +471,17 @@ fun ShortsScreen(
         preload.keepOnly(keep)
         if (upcoming.isEmpty()) return@LaunchedEffect
 
-        withContext(Dispatchers.IO) { upcoming.forEach { StreamCache.prefetch(it.id) } }
+        // Parallel speculative prefetch on 4-thread pool (never cancels SessionWarmup)
+        StreamCache.prefetchAll(upcoming.map { it.id })
         upcoming.forEachIndexed { index, item ->
             if (preload.has(item.id)) return@forEachIndexed
-            val loaded = withContext(Dispatchers.IO) {
-                runCatching { StreamCache.getOrLoad(item.id) }.getOrNull()
+            val loaded = StreamCache.get(item.id) ?: withContext(Dispatchers.IO) {
+                StreamCache.getSpeculative(item.id)
             } ?: return@forEachIndexed
+            if (index == 0) {
+                val picked = StreamSelection.pickShorts(loaded)
+                Net.noteMediaHost((picked.muxed ?: picked.video)?.content)
+            }
             val source = shortsSource(context, loaded, item.id) ?: return@forEachIndexed
             preload.prepare(item.id, source, page + 1 + index)
         }
@@ -601,52 +596,49 @@ fun ShortsScreen(
                     // Everything the glass samples lives in this layer. The buttons are drawn
                     // outside it so a backdrop can never contain the surface that samples it.
                     Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
-                    if (index == page && playError == null) {
-
-
-                        ShortsVideo(exo, Modifier.fillMaxSize())
-                    } else {
-                        AsyncImage(
-                            model = item.thumbnail ?: feedThumbnailUrl(item.id),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)))
-                        if (index != page) {
-                            Icon(
-                                Icons.Rounded.PlayArrow,
+                        if (index == page && playError == null) {
+                            ShortsVideo(exo, Modifier.fillMaxSize())
+                        } else {
+                            AsyncImage(
+                                model = item.thumbnail ?: feedThumbnailUrl(item.id),
                                 contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.85f),
-                                modifier = Modifier.size(64.dp).align(Alignment.Center),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)))
+                            if (index != page) {
+                                Icon(
+                                    Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(64.dp).align(Alignment.Center),
+                                )
+                            }
+                        }
+
+                        if (!inPip) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(220.dp)
+                                    .align(Alignment.BottomCenter)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
+                                        ),
+                                    ),
+                            )
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(130.dp)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent),
+                                        ),
+                                    ),
                             )
                         }
-                    }
-
-
-                    if (!inPip) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(220.dp)
-                                .align(Alignment.BottomCenter)
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
-                                    ),
-                                ),
-                        )
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(130.dp)
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent),
-                                    ),
-                                ),
-                        )
-                    }
                     }
 
                     var is2xSpeed by remember { mutableStateOf(false) }
@@ -745,6 +737,7 @@ fun ShortsScreen(
                                     playError = null
                                     scope.launch {
                                         val retryId = item.id
+                                        StreamCache.invalidate(retryId)
                                         val loaded = withContext(Dispatchers.IO) {
                                             runCatching { StreamCache.getOrLoad(retryId) }.getOrNull()
                                         }
@@ -880,7 +873,6 @@ fun ShortsScreen(
                                 }
                             },
                         )
-
 
                         if (duration > 0) {
                             val shownPosition = if (scrubbing) scrubPosition else position
@@ -1258,10 +1250,6 @@ private fun countLabel(value: Long, fallback: String = "Like"): String = when {
     else -> value.toString()
 }
 
-
-
-
-
 @Composable
 private fun ShortsVideo(player: ExoPlayer, modifier: Modifier = Modifier) {
     var video by remember { mutableStateOf(VideoSize(0, 0)) }
@@ -1288,12 +1276,7 @@ private fun ShortsVideo(player: ExoPlayer, modifier: Modifier = Modifier) {
         val videoHeight = if (ratio >= containerRatio) maxWidth / ratio else maxHeight
         AndroidView(
             factory = { context ->
-
-
-
                 TextureView(context).apply {
-
-
                     runCatching { player.setVideoTextureView(this) }
                 }
             },
@@ -1331,9 +1314,6 @@ private class ShortsPreloader(context: Context) {
     private val builder = DefaultPreloadManager.Builder(
         context,
         TargetPreloadStatusControl<Int, DefaultPreloadManager.PreloadStatus> { rank ->
-            // Rank is the absolute feed position; the manager orders by distance
-            // from the current page. The immediate next Short gets the deepest
-            // head start, the ones after it progressively less.
             val distance = (rank - currentIndex).coerceAtLeast(1)
             val targetMs = when (distance) {
                 1 -> 5_000L
@@ -1355,6 +1335,8 @@ private class ShortsPreloader(context: Context) {
         videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
         repeatMode = Player.REPEAT_MODE_ONE
         playWhenReady = true
+        // MeeTube keep-codec optimization: reuse flushed hardware decoders across Shorts swipes
+        setForegroundMode(true)
     }
 
     private val owned = HashMap<String, MediaSource>()
@@ -1485,4 +1467,3 @@ private fun shortsSource(context: Context, info: StreamInfo, mediaId: String): M
         ?: info.videoOnlyStreams.firstOrNull { it.isUrl }
     return fallback?.let { createStreamSource(context, it, mediaId) }
 }
-
