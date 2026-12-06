@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -34,6 +35,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 
 @Composable
 fun CollapsingHeaderLayout(
@@ -87,6 +90,7 @@ fun CollapsingHeaderLayout(
     }
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val headerBackdrop = rememberLayerBackdrop()
     val surfaceColor = c.surface
     val headerBg = remember(surfaceColor, GlassQuality.effectsSupported) {
         if (GlassQuality.effectsSupported) {
@@ -101,7 +105,7 @@ fun CollapsingHeaderLayout(
     }
 
     Box(Modifier.fillMaxSize().nestedScroll(connection)) {
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().layerBackdrop(headerBackdrop)) {
             content(with(density) { headerPx.toDp() })
         }
 
@@ -121,7 +125,7 @@ fun CollapsingHeaderLayout(
                 .graphicsLayer { translationY = offsetPx }
                 .background(headerBg),
         ) {
-            header()
+            CompositionLocalProvider(LocalGlassBackdrop provides headerBackdrop) { header() }
         }
     }
 }
