@@ -68,6 +68,7 @@ import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import com.kyant.shapes.Capsule
 import kotlin.math.abs
@@ -148,9 +149,9 @@ fun LiquidBottomTabs(
     val solidContainer = if (isAmoled) Color.Black else MaterialTheme.colorScheme.surfaceContainer
     val containerColor = when {
         !glassSupported -> solidContainer
-        isAmoled -> Color(0xFF0A0A0C).copy(alpha = 0.78f)
-        isLightTheme -> Color(0xFFF2F4F8).copy(alpha = 0.82f)
-        else -> Color(0xFF141416).copy(alpha = 0.70f)
+        isAmoled -> Color(0xFF0A0A0C).copy(alpha = 0.68f)
+        isLightTheme -> Color(0xFFF2F4F8).copy(alpha = 0.72f)
+        else -> Color(0xFF141416).copy(alpha = 0.58f)
     }
 
     BoxWithConstraints(
@@ -251,7 +252,7 @@ fun LiquidBottomTabs(
             )
         }
 
-        // Single outer Liquid Glass backdrop pass
+        // Outer Liquid Glass capsule with water-drop lens refraction
         Box(
             Modifier
                 .graphicsLayer {
@@ -263,18 +264,18 @@ fun LiquidBottomTabs(
                             backdrop = backdrop,
                             shape = { Capsule() },
                             effects = {
-                                blur(9f.dp.toPx())
-                                lens(9f.dp.toPx(), 11f.dp.toPx())
+                                blur(10f.dp.toPx())
+                                lens(12f.dp.toPx(), 16f.dp.toPx(), chromaticAberration = true)
                             },
                             highlight = {
-                                Highlight.Default.copy(alpha = if (isLightTheme) 0.72f else 0.32f)
+                                Highlight.Default.copy(alpha = if (isLightTheme) 0.78f else 0.42f)
                             },
                             shadow = {
-                                Shadow(alpha = if (isLightTheme) 0.12f else 0.26f)
+                                Shadow(alpha = if (isLightTheme) 0.14f else 0.30f)
                             },
                             layerBlock = {
                                 val progress = dampedDragAnimation.pressProgress
-                                val scale = lerp(1f, 1f + 10f.dp.toPx() / size.width, progress)
+                                val scale = lerp(1f, 1f + 12f.dp.toPx() / size.width, progress)
                                 scaleX = scale
                                 scaleY = scale
                             },
@@ -296,7 +297,7 @@ fun LiquidBottomTabs(
                 .fillMaxWidth()
         )
 
-        // Lightweight active tab pill (no duplicate backdrop shader pass during scroll)
+        // Water-drop active tab bubble with live refraction & chromatic aberration
         Box(
             Modifier
                 .padding(horizontal = 4f.dp)
@@ -304,21 +305,61 @@ fun LiquidBottomTabs(
                     translationX =
                         if (isLtr) dampedDragAnimation.value * tabWidth + panelOffset
                         else size.width - (dampedDragAnimation.value + 1f) * tabWidth + panelOffset
-                    scaleX = dampedDragAnimation.scaleX
-                    scaleY = dampedDragAnimation.scaleY
-                    val velocity = dampedDragAnimation.velocity / 10f
-                    scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
-                    scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
                 }
-                .clip(Capsule())
-                .background(
-                    if (isLightTheme) Color.White.copy(alpha = 0.90f)
-                    else Color.White.copy(alpha = 0.14f)
-                )
-                .border(
-                    width = 1.dp,
-                    color = if (isLightTheme) Color.White else Color.White.copy(alpha = 0.22f),
-                    shape = Capsule(),
+                .then(
+                    if (glassSupported) {
+                        Modifier.drawBackdrop(
+                            backdrop = backdrop,
+                            shape = { Capsule() },
+                            effects = {
+                                val progress = dampedDragAnimation.pressProgress
+                                if (progress < 0.999f) blur(8f.dp.toPx() * (1f - progress))
+                                lens(
+                                    10f.dp.toPx() * (0.35f + 0.65f * progress),
+                                    15f.dp.toPx() * (0.35f + 0.65f * progress),
+                                    chromaticAberration = true
+                                )
+                            },
+                            highlight = {
+                                val progress = dampedDragAnimation.pressProgress
+                                Highlight.Default.copy(alpha = (if (isLightTheme) 0.75f else 0.35f) + 0.28f * progress)
+                            },
+                            shadow = {
+                                val progress = dampedDragAnimation.pressProgress
+                                Shadow(alpha = (if (isLightTheme) 0.10f else 0.22f) + progress * 0.25f)
+                            },
+                            innerShadow = {
+                                val progress = dampedDragAnimation.pressProgress
+                                InnerShadow(
+                                    radius = 8f.dp * progress,
+                                    alpha = progress
+                                )
+                            },
+                            layerBlock = {
+                                scaleX = dampedDragAnimation.scaleX
+                                scaleY = dampedDragAnimation.scaleY
+                                val velocity = dampedDragAnimation.velocity / 10f
+                                scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
+                                scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
+                            },
+                            onDrawSurface = {
+                                val progress = dampedDragAnimation.pressProgress
+                                drawRect(
+                                    if (isLightTheme) Color.White.copy(alpha = 0.86f)
+                                    else Color.White.copy(alpha = 0.12f),
+                                    alpha = 1f - progress
+                                )
+                                drawRect(
+                                    if (isLightTheme) Color.White.copy(alpha = 0.20f * progress)
+                                    else Color.White.copy(alpha = 0.06f * progress)
+                                )
+                            }
+                        )
+                    } else {
+                        Modifier
+                            .clip(Capsule())
+                            .background(if (isLightTheme) Color.White else MaterialTheme.colorScheme.surfaceContainerHighest)
+                    }
                 )
                 .height(54f.dp)
                 .fillMaxWidth(1f / tabsCount)
@@ -444,9 +485,9 @@ fun LiquidGlassSliderTabs(
     val glassSupported = backdrop != null && GlassQuality.effectsSupported
 
     val trackColor = when {
-        isLightTheme -> Color(0xFFE5E8F0).copy(alpha = 0.78f)
-        isAmoled -> Color(0xFF0A0B0F).copy(alpha = 0.82f)
-        else -> Color(0xFF151820).copy(alpha = 0.70f)
+        isLightTheme -> Color(0xFFE5E8F0).copy(alpha = 0.76f)
+        isAmoled -> Color(0xFF0A0B0F).copy(alpha = 0.80f)
+        else -> Color(0xFF151820).copy(alpha = 0.68f)
     }
     val trackBorder = when {
         isLightTheme -> Color.White.copy(alpha = 0.92f)
