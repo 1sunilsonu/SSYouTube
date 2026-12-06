@@ -225,8 +225,11 @@ fun VideoContent(
             state.videoZoom = (state.videoZoom * zoomChange).coerceIn(1f, 4f)
         }
     }
+    // Defer storyboard sprite fetches so initial 500ms first-frame stream gets full bandwidth priority
     LaunchedEffect(state.current?.id) {
-        state.current?.id?.let { ScrubStoryboards.preload(it) }
+        val id = state.current?.id ?: return@LaunchedEffect
+        delay(1_200L)
+        ScrubStoryboards.preload(id)
     }
     val tvKeys = Modifier.onPreviewKeyEvent { e ->
         if (!TvMode.isTv || !interactive || e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -431,7 +434,7 @@ fun VideoContent(
             ) {
                 Thumbnail(
                     state.current?.thumbnail,
-                    Modifier.fillMaxSize().graphicsLayer { alpha = if (scrubbing) 0f else 1f },
+                    Modifier.fillMaxSize().graphicsLayer { alpha = if (scrubbing || state.firstFrameRendered) 0f else 1f },
                     radius = 0,
                 )
                 LocalVideoSurface.current(Modifier.fillMaxSize())
