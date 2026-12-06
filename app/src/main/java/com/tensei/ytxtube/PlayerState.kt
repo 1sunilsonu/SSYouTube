@@ -207,6 +207,9 @@ class PlayerState(private val scope: CoroutineScope) {
 
     private val known = HashMap<String, VideoItem>()
 
+    /** MeeTube-style next-video preloader state: warms the next stream once foreground buffer >= 10s. */
+    private var preloadedNextId: String? = null
+
     var queue by mutableStateOf<List<VideoItem>>(emptyList())
         private set
 
@@ -214,6 +217,8 @@ class PlayerState(private val scope: CoroutineScope) {
         private set
 
     fun open(item: VideoItem, expand: Boolean = true) {
+        SessionWarmup.onPlaybackRequested()
+        if (item.localUri == null) StreamCache.prefetch(item.id)
         isMusicMode = false
         AudioOnly.set(false)
         runCatching { applyVideoTrack() }
@@ -233,6 +238,8 @@ class PlayerState(private val scope: CoroutineScope) {
 
     fun openMusicQueue(items: List<VideoItem>, index: Int, expand: Boolean = true) {
         val item = items.getOrNull(index) ?: return
+        SessionWarmup.onPlaybackRequested()
+        if (item.localUri == null) StreamCache.prefetch(item.id)
         isMusicMode = true
         applyVideoTrack()
         musicQueue = items.drop(index + 1).filter { it.id != item.id }
@@ -253,6 +260,7 @@ class PlayerState(private val scope: CoroutineScope) {
         player.addMediaItem(player.currentMediaItemIndex + 1, mediaItemFor(item))
         actionMessage = "Playing next"
         continueIfEnded(player)
+        maybePreloadNext()
     }
 
     private var openedAt = 0L
@@ -260,6 +268,7 @@ class PlayerState(private val scope: CoroutineScope) {
     private fun show(item: VideoItem, startPlayback: Boolean) {
         endHoldSpeed()
         loadJob?.cancel()
+        preloadedNextId = null
         if (startPlayback) {
             swapping = true
             try {
@@ -357,6 +366,7 @@ class PlayerState(private val scope: CoroutineScope) {
                 } else if (startPlayback) {
                     startPlayback(d.item)
                 }
+                maybePreloadNext()
 
                 scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     val dislikes = fetchDislikeCount(item.id)
@@ -426,6 +436,7 @@ class PlayerState(private val scope: CoroutineScope) {
         player.addMediaItem(player.currentMediaItemIndex + 1, mediaItemFor(item))
         actionMessage = "Playing next"
         continueIfEnded(player)
+        maybePreloadNext()
     }
 
     private fun continueIfEnded(player: MediaController) {
@@ -442,6 +453,7 @@ class PlayerState(private val scope: CoroutineScope) {
         player.addMediaItem(mediaItemFor(item))
         actionMessage = "Added to queue"
         continueIfEnded(player)
+        maybePreloadNext()
     }
 
     fun playFromQueue(index: Int) {
@@ -465,6 +477,7 @@ class PlayerState(private val scope: CoroutineScope) {
         val player = controller ?: return
         val from = player.currentMediaItemIndex + 1
         queue = (from until player.mediaItemCount).map { i -> itemFor(player.getMediaItemAt(i)) }
+        maybePreloadNext()
     }
 
     private fun itemFor(media: MediaItem): VideoItem = known[media.mediaId] ?: VideoItem(
@@ -478,6 +491,30 @@ class PlayerState(private val scope: CoroutineScope) {
         views = -1,
         uploaded = null,
     ).also { known[media.mediaId] = it }
+
+    private fun nextCandidate(): VideoItem? {
+        val curr = current ?: return null
+        val currId = curr.id
+        if (isMusicMode && musicQueue.isNotEmpty()) return musicQueue.firstOrNull { it.id != currId }
+        if (!isMusicMode && queue.isNotEmpty()) return queue.firstOrNull { it.id != currId }
+        if (!autoPlayEnabled) return null
+        val relList = details?.related.orEmpty().filter { it.id != currId }
+        return if (isMusicMode) {
+            relList.firstOrNull { isMusicTrack(it) } ?: relList.firstOrNull()
+        } else {
+            relList.firstOrNull { it.channel.equals(curr.channel, ignoreCase = true) } ?: relList.firstOrNull()
+        }
+    }
+
+    /** Pre-resolves the next video's stream URLs & media host once active buffer >= 10s (MeeTube rule). */
+    private fun maybePreloadNext() {
+        val aheadMs = (bufferedMs - positionMs).coerceAtLeast(0L)
+        if (!isPlaying || isBuffering || aheadMs < 10_000L) return
+        val candidate = nextCandidate() ?: return
+        if (candidate.localUri != null || candidate.id == preloadedNextId) return
+        preloadedNextId = candidate.id
+        StreamCache.prefetch(candidate.id)
+    }
 
     private fun autoPlayNext() {
         val curr = current ?: return
@@ -876,6 +913,7 @@ class PlayerState(private val scope: CoroutineScope) {
 
     fun close() {
         loadJob?.cancel()
+        preloadedNextId = null
         controller?.run { stop(); clearMediaItems() }
         queue = emptyList()
         expanded = false
@@ -911,7 +949,7 @@ class PlayerState(private val scope: CoroutineScope) {
         )
         current = item
         loadJob = scope.launch {
-            runCatching { YouTube.details(item.id) }.onSuccess { details = it; current = it.item; refreshTracks() }
+            runCatching { YouTube.details(item.id) }.onSuccess { details = it; current = it.item; refreshTracks(); maybePreloadNext() }
         }
     }
 
@@ -925,6 +963,7 @@ class PlayerState(private val scope: CoroutineScope) {
         durationMs = player.duration.takeIf { it > 0 } ?: ((current?.durationSec ?: 0L) * 1000L)
         speed = player.playbackParameters.speed
         loopEnabled = player.repeatMode == Player.REPEAT_MODE_ONE
+        maybePreloadNext()
 
         if (selectedSubtitleLanguage != null && activeCues.isNotEmpty()) {
             val pos = positionMs
