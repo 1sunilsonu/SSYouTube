@@ -24,11 +24,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
-
-
-
-
-
 data class MorphGeometry(
     val screen: Size,
     val miniCard: Rect,
@@ -39,38 +34,20 @@ data class MorphGeometry(
     val stageRadius: Float,
 )
 
-
-
-
-
-
-
-
-
-
-
-
 @Stable
 class PlayerMorph(
     private val scope: CoroutineScope,
     private val onSettled: (expanded: Boolean) -> Unit,
 ) {
-    
-
-
-
-
-    val progress = Animatable(0f, visibilityThreshold = 0.0005f)
+    val progress = Animatable(0f, visibilityThreshold = 0.002f)
 
     var geometry by mutableStateOf<MorphGeometry?>(null)
     var dragging by mutableStateOf(false)
         private set
     private var startedExpanded = false
 
-
     private val travel: Float
         get() = geometry?.let { (it.miniThumb.top - it.stage.top).coerceAtLeast(1f) } ?: 1f
-
 
     fun dragBy(deltaY: Float): Float {
         if (!dragging) {
@@ -82,7 +59,6 @@ class PlayerMorph(
         scope.launch(start = CoroutineStart.UNDISPATCHED) { progress.snapTo(after) }
         return (before - after) * travel
     }
-
 
     fun settle(velocityY: Float, reducedMotion: Boolean) {
         if (!dragging) return
@@ -97,13 +73,10 @@ class PlayerMorph(
         val target = if (expand) 1f else 0f
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             if (reducedMotion) progress.snapTo(target)
-
-
             else progress.animateTo(target, if (expand) settleSpec else closeSpec, initialVelocity = -velocityY / travel)
         }
         onSettled(expand)
     }
-
 
     suspend fun animateTo(expanded: Boolean, reducedMotion: Boolean) {
         if (dragging) return
@@ -112,23 +85,13 @@ class PlayerMorph(
         if (progress.targetValue == target && (progress.isRunning || progress.value == target)) return
         when {
             reducedMotion -> progress.snapTo(target)
-
-
-            expanded -> progress.animateTo(
-                target,
-                spring(dampingRatio = 0.9f, stiffness = 420f, visibilityThreshold = 0.0005f),
-            )
-            else -> progress.animateTo(target, tween(Motion.CollapseMs, easing = Motion.Emphasized))
+            expanded -> progress.animateTo(target, settleSpec)
+            else -> progress.animateTo(target, tween(Motion.CollapseMs.coerceAtMost(180), easing = Motion.Emphasized))
         }
     }
 
-    
-
-
-
     val nestedScroll = object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-
             if (dragging && source == NestedScrollSource.UserInput && available.y < 0f) {
                 return Offset(0f, dragBy(available.y))
             }
@@ -153,23 +116,12 @@ class PlayerMorph(
         const val FLING_PX_PER_S = 2200f
         const val DISMISS_FROM_FULL = 0.32f
         const val EXPAND_FROM_MINI = 0.32f
-        private val settleSpec = spring(dampingRatio = 0.86f, stiffness = 550f, visibilityThreshold = 0.0005f)
-        private val closeSpec = spring(dampingRatio = 1f, stiffness = 550f, visibilityThreshold = 0.0005f)
+        private val settleSpec = spring(dampingRatio = 0.92f, stiffness = 920f, visibilityThreshold = 0.002f)
+        private val closeSpec = spring(dampingRatio = 1f, stiffness = 920f, visibilityThreshold = 0.002f)
     }
 }
 
-
-
-
-
-
 class VideoFrame(val window: Rect, val scale: Float, val offset: Offset, val startScale: Float)
-
-
-
-
-
-
 
 fun MorphGeometry.videoFrame(stageSize: Size, p: Float): VideoFrame {
     val slotAspect = miniThumb.width / miniThumb.height
@@ -192,7 +144,6 @@ fun MorphGeometry.videoFrame(stageSize: Size, p: Float): VideoFrame {
     )
 }
 
-
 class RoundRectClip(private val rect: Rect, private val radius: Float) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline =
         Outline.Rounded(RoundRect(rect, CornerRadius(radius.coerceAtLeast(0f))))
@@ -201,6 +152,5 @@ class RoundRectClip(private val rect: Rect, private val radius: Float) : Shape {
 fun lerpF(a: Float, b: Float, t: Float) = a + (b - a) * t
 
 fun lerpRect(a: Rect, b: Rect, t: Float) = Rect(lerp(a.topLeft, b.topLeft, t), lerp(a.bottomRight, b.bottomRight, t))
-
 
 fun ramp(p: Float, start: Float, end: Float = 1f) = ((p - start) / (end - start)).coerceIn(0f, 1f)
