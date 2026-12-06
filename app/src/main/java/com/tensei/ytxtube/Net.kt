@@ -1,10 +1,14 @@
 package com.tensei.ytxtube
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
@@ -14,6 +18,7 @@ import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 object Net {
 
@@ -21,6 +26,7 @@ object Net {
 
     private data class DnsEntry(val addresses: List<InetAddress>, val expiresAt: Long)
     private val dnsCache = ConcurrentHashMap<String, DnsEntry>()
+    private val poolEvictionInstalled = AtomicBoolean(false)
 
     private val fastDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
@@ -44,12 +50,13 @@ object Net {
             maxRequestsPerHost = 48
         }
         OkHttpClient.Builder()
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .dispatcher(dispatcher)
             .dns(fastDns)
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
-            .pingInterval(20, TimeUnit.SECONDS)
+            .pingInterval(10, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .connectionPool(ConnectionPool(64, 5, TimeUnit.MINUTES))
             .build()
@@ -77,11 +84,59 @@ object Net {
         })
     }
 
+    /** Pre-warms YouTube API and thumbnail TLS/H2 sessions immediately on app launch. */
+    fun warmUpStartupConnections() {
+        warmHost("www.youtube.com")
+        warmHost("youtubei.googleapis.com")
+        warmHost("i.ytimg.com")
+    }
+
     fun prewarmMediaConnection() {
         mediaHost?.let { warmHost(it) }
         warmHost("redirector.googlevideo.com")
         warmHost("i.ytimg.com")
         warmHost("youtubei.googleapis.com")
+    }
+
+    /**
+     * Evicts pooled H2 sockets immediately when the default network switches (Wi-Fi <-> 5G)
+     * so half-open carrier NAT connections never stall playback or feeds.
+     */
+    fun startConnectionPoolEviction(context: Context) {
+        if (!poolEvictionInstalled.compareAndSet(false, true)) return
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return
+        runCatching {
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                private var current: Network? = null
+                private var seenFirst = false
+
+                override fun onAvailable(network: Network) {
+                    val replaced: Boolean
+                    synchronized(this) {
+                        replaced = seenFirst && network != current
+                        seenFirst = true
+                        current = network
+                    }
+                    if (replaced) {
+                        mediaHost = null
+                        dnsCache.clear()
+                        client.connectionPool.evictAll()
+                        warmUpStartupConnections()
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    synchronized(this) {
+                        if (network == current) {
+                            current = null
+                            mediaHost = null
+                            client.connectionPool.evictAll()
+                        }
+                    }
+                }
+            })
+        }
     }
 }
 
