@@ -2,6 +2,7 @@ package com.tensei.ytxtube
 
 import android.Manifest
 import android.app.Activity
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -171,6 +172,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SessionWarmup.init(this)
         enableEdgeToEdge()
         RefreshRateSettings.applyToActivity(this)
         enforceSmoothRefreshRate(this)
@@ -235,6 +237,18 @@ class MainActivity : ComponentActivity() {
         intentHandler?.invoke(intent)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            SessionWarmup.onMemoryPressure()
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        SessionWarmup.onMemoryPressure()
+    }
+
     private fun enableHdrOutput() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         runCatching {
@@ -297,7 +311,9 @@ fun YtxTubeApp() {
     val appContext = LocalContext.current
 
     LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(1_400)
+        kotlinx.coroutines.delay(600)
+        SessionWarmup.start(appContext)
+        kotlinx.coroutines.delay(800)
         updateState.check()
     }
     LaunchedEffect(updateState.message) {
