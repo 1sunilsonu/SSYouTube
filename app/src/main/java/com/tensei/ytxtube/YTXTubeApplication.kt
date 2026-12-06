@@ -52,6 +52,7 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
         SearchHistory.init(this)
         Downloads.init(this)
 
+        // Start MeeTube-style TLS preconnects, network-switch socket eviction & session warmup at process launch
         SessionWarmup.init(this)
 
         getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(

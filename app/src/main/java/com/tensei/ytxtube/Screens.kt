@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -123,12 +122,11 @@ fun HomeFilterChips(
 ) {
     val entries = HomeFilter.entries
     val selectedIndex = entries.indexOf(selected).coerceAtLeast(0)
-    // Pass null backdrop so scrolling feed never triggers per-frame header GPU shader readbacks
     LiquidGlassSliderTabs(
         options = entries.map { it.label },
         selectedIndex = selectedIndex,
         onSelect = { idx -> entries.getOrNull(idx)?.let(onSelect) },
-        backdrop = null,
+        backdrop = LocalGlassBackdrop.current,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 6.dp),
@@ -242,7 +240,7 @@ fun SubFilterChips(
         options = entries.map { it.label },
         selectedIndex = selectedIndex,
         onSelect = { idx -> entries.getOrNull(idx)?.let(onSelect) },
-        backdrop = null,
+        backdrop = LocalGlassBackdrop.current,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -658,7 +656,7 @@ private fun HistoryCard(video: VideoItem, onClick: () -> Unit) {
     val menu = LocalVideoMenu.current
     Column(Modifier.width(168.dp).prefetchOnPress(video.id).pressable(pressedScale = 0.97f, onLongClick = { menu(video) }, onClick = onClick)) {
         Box {
-            Thumbnail(video.thumbnail, Modifier.fillMaxWidth().aspectRatio(16f / 9f), radius = 12, videoId = video.id)
+            Thumbnail(video.thumbnail, Modifier.fillMaxWidth().aspectRatio(16f / 9f), radius = 12)
             DurationPill(video.durationSec, Modifier.align(Alignment.BottomEnd).padding(6.dp), small = true)
         }
         Spacer(Modifier.height(7.dp))
@@ -1007,7 +1005,7 @@ fun SearchScreen(
                                     state.selectFilter(picked)
                                 }
                             },
-                            backdrop = null,
+                            backdrop = LocalGlassBackdrop.current,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 6.dp),
@@ -1195,7 +1193,7 @@ fun SearchScreen(
                             val list = rememberScrollToTop(scrollToTop)
                             LaunchedEffect(state.generation, state.filter) { list.scrollToItem(0) }
                             LazyColumn(state = list, contentPadding = contentPadding.withTop(top)) {
-                                itemsIndexed(state.results, key = { idx, r -> "${idx}_${r.key}" }) { _, result ->
+                                items(state.results, key = { it.key }) { result ->
                                     when (result) {
                                         is YouTube.SearchResult.Video -> {
                                             VideoCard(result.item, onClick = {
@@ -1324,7 +1322,7 @@ private fun SearchPlaylistRow(
                 .width(148.dp)
                 .aspectRatio(16f / 9f),
         ) {
-            Thumbnail(playlist.thumbnail, Modifier.fillMaxSize(), radius = 12, videoId = playlist.id)
+            Thumbnail(playlist.thumbnail, Modifier.fillMaxSize(), radius = 12)
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

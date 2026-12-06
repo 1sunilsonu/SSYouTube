@@ -4,8 +4,12 @@ import android.content.Context
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,6 +24,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -27,17 +32,17 @@ import androidx.compose.ui.unit.dp
 object Motion {
     val Emphasized = CubicBezierEasing(0.2f, 0.9f, 0.2f, 1f)
     val Morph = CubicBezierEasing(0.35f, 0f, 0.15f, 1.12f)
-    const val PageEnterMs = 200
-    const val PageRiseMs = 240
+    const val PageEnterMs = 220
+    const val PageRiseMs = 280
     const val PageExitMs = 90
 
-    const val MorphMs = 360
+    const val MorphMs = 480
 
-    const val CollapseMs = 240
+    const val CollapseMs = 380
 
     const val ControlsHideMs = 2_000L
 
-    const val ScrubChromeMs = 200
+    const val ScrubChromeMs = 220
 
     const val HoldSpeedMs = 580L
 }
@@ -62,8 +67,13 @@ fun rememberReducedMotion(): Boolean {
     return remember(context) { ReducedMotionCache.isReduced(context) }
 }
 
+/** YouTube-ish blue, visible on light, dark and video surfaces. */
 internal val TvFocusColor = Color(0xFF3EA6FF)
 
+/**
+ * Draws a focus ring around any surface and grows it slightly while focused, so a D-pad remote
+ * can always tell where the selection is. Kept out of the touch path: it only reacts to focus.
+ */
 fun Modifier.tvFocusRing(
     radius: androidx.compose.ui.unit.Dp = 22.dp,
     color: Color = TvFocusColor,
@@ -85,10 +95,6 @@ fun Modifier.tvFocusRing(
         }
 }
 
-/**
- * Zero-allocation pressable modifier: avoids spawning per-item InteractionSource coroutines
- * and Animatable state during fast and slow LazyColumn scrolling.
- */
 @OptIn(ExperimentalFoundationApi::class)
 fun Modifier.pressable(
     enabled: Boolean = true,
@@ -98,22 +104,37 @@ fun Modifier.pressable(
 ): Modifier = composed {
     if (!enabled) return@composed this
     val view = LocalView.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val reduced = rememberReducedMotion()
     val tv = TvMode.isTv
-    this
+    var wasPressed by remember { mutableStateOf(false) }
+    if (pressed && !wasPressed) wasPressed = true
+
+    val scale = if (wasPressed && !reduced) {
+        val animated by animateFloatAsState(
+            targetValue = if (pressed) pressedScale else 1f,
+            animationSpec = spring(dampingRatio = 0.6f, stiffness = 1400f),
+            label = "pressScale",
+        )
+        animated
+    } else {
+        1f
+    }
+
+    val layer = if (scale != 1f) {
+        this.graphicsLayer { scaleX = scale; scaleY = scale }
+    } else {
+        this
+    }
+
+    layer
         .then(if (tv) Modifier.tvFocusRing() else Modifier)
         .combinedClickable(
-            interactionSource = null,
+            interactionSource = interaction,
             indication = null,
             enabled = true,
-            onLongClick = onLongClick?.let { long ->
-                {
-                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                    long()
-                }
-            },
-            onClick = {
-                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                onClick()
-            },
+            onLongClick = onLongClick?.let { long -> { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); long() } },
+            onClick = { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); onClick() },
         )
 }

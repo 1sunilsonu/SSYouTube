@@ -13,11 +13,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,8 +35,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.launch
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 
 @Composable
 fun CollapsingHeaderLayout(
@@ -46,44 +47,41 @@ fun CollapsingHeaderLayout(
     val density = LocalDensity.current
     val c = MaterialTheme.colorScheme
     val reduced = rememberReducedMotion()
-    val scope = rememberCoroutineScope()
     var headerPx by remember { mutableIntStateOf(0) }
-    val offsetAnim = remember { Animatable(0f) }
+    var offsetPx by remember { mutableFloatStateOf(0f) }
+    val settleAnim = remember { Animatable(0f) }
     val settleSpec = remember { spring<Float>(dampingRatio = 0.92f, stiffness = 460f) }
 
     LaunchedEffect(resetKey) {
-        if (offsetAnim.value != 0f) {
+        if (offsetPx != 0f) {
             if (reduced) {
-                offsetAnim.snapTo(0f)
+                offsetPx = 0f
             } else {
-                offsetAnim.animateTo(0f, settleSpec)
+                settleAnim.snapTo(offsetPx)
+                settleAnim.animateTo(0f, settleSpec) { offsetPx = value }
             }
         }
     }
 
-    val connection = remember(reduced, scope) {
+    val connection = remember(reduced) {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 val h = headerPx.toFloat()
                 if (h <= 0f || consumed.y == 0f) return Offset.Zero
-                val next = (offsetAnim.value + consumed.y).coerceIn(-h, 0f)
-                if (next != offsetAnim.value) {
-                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                        offsetAnim.snapTo(next)
-                    }
-                }
+                offsetPx = (offsetPx + consumed.y).coerceIn(-h, 0f)
                 return Offset.Zero
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 val h = headerPx.toFloat()
-                val v = offsetAnim.value
+                val v = offsetPx
                 if (h > 0f && v < 0f && v > -h) {
                     val target = if (v < -h / 2f) -h else 0f
                     if (reduced) {
-                        offsetAnim.snapTo(target)
+                        offsetPx = target
                     } else {
-                        offsetAnim.animateTo(target, settleSpec)
+                        settleAnim.snapTo(v)
+                        settleAnim.animateTo(target, settleSpec) { offsetPx = value }
                     }
                 }
                 return Velocity.Zero
@@ -92,10 +90,10 @@ fun CollapsingHeaderLayout(
     }
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val headerBackdrop = rememberLayerBackdrop()
     val surfaceColor = c.surface
-    val effectsOn = GlassQuality.effectsSupported
-    val headerBg = remember(surfaceColor, effectsOn) {
-        if (effectsOn) {
+    val headerBg = remember(surfaceColor, GlassQuality.effectsSupported) {
+        if (GlassQuality.effectsSupported) {
             Brush.verticalGradient(
                 0f to surfaceColor.copy(alpha = 0.95f),
                 0.62f to surfaceColor.copy(alpha = 0.76f),
@@ -105,33 +103,29 @@ fun CollapsingHeaderLayout(
             Brush.verticalGradient(listOf(surfaceColor, surfaceColor))
         }
     }
-    val vignette = remember(surfaceColor) { vignetteBrush(surfaceColor, opaqueAtTop = true) }
 
     Box(Modifier.fillMaxSize().nestedScroll(connection)) {
-        // Direct content rendering without duplicate nested layerBackdrop capture
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().layerBackdrop(headerBackdrop)) {
             content(with(density) { headerPx.toDp() })
         }
 
+        val vignette = remember(surfaceColor) { vignetteBrush(surfaceColor, opaqueAtTop = true) }
         Box(
             Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .height((statusTop + 72.dp) / 2)
-                .graphicsLayer {
-                    val h = headerPx
-                    alpha = if (h > 0) (-offsetAnim.value / h).coerceIn(0f, 1f) else 0f
-                }
+                .graphicsLayer { alpha = if (headerPx > 0) (-offsetPx / headerPx).coerceIn(0f, 1f) else 0f }
                 .drawBehind { drawRect(vignette) },
         )
         Box(
             Modifier
                 .fillMaxWidth()
-                .onSizeChanged { if (headerPx != it.height) headerPx = it.height }
-                .graphicsLayer { translationY = offsetAnim.value }
+                .onSizeChanged { headerPx = it.height }
+                .graphicsLayer { translationY = offsetPx }
                 .background(headerBg),
         ) {
-            header()
+            CompositionLocalProvider(LocalGlassBackdrop provides headerBackdrop) { header() }
         }
     }
 }
