@@ -254,7 +254,6 @@ fun PlayerScreen(
                 }
                 .then(if (interactive) Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } } else Modifier),
         ) {
-            // Non-cyclic background layer captured into playerGlowBackdrop for safe refraction
             Box(
                 Modifier
                     .fillMaxSize()
@@ -762,6 +761,34 @@ private fun ActionMessage(state: PlayerState, modifier: Modifier) {
             .padding(horizontal = 18.dp, vertical = 11.dp),
     ) { Text(message, color = c.inverseOnSurface, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
 }
+
+/** Isolated progress bar so 200ms position ticks never recompose the Liquid Glass mini-player shell. */
+@Composable
+private fun MiniProgressBar(
+    state: PlayerState,
+    modifier: Modifier = Modifier,
+    trackColor: Color = Color.White.copy(alpha = 0.14f),
+    fillBrush: Brush? = null,
+    fillColor: Color = Color(0xFFFF0000),
+    heightDp: Int = 3,
+) {
+    val dur = state.durationMs
+    val progress = if (dur > 0L) (state.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(heightDp.dp)
+            .background(trackColor),
+    ) {
+        Box(
+            Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(progress)
+                .then(if (fillBrush != null) Modifier.background(fillBrush) else Modifier.background(fillColor)),
+        )
+    }
+}
+
 @Composable
 fun LiquidMiniPlayer(
     state: PlayerState,
@@ -779,9 +806,9 @@ fun LiquidMiniPlayer(
     val glassOn = GlassQuality.effectsSupported
     val glassTint = when {
         !glassOn -> if (isAmoled) Color.Black else c.surfaceContainerHigh
-        isAmoled -> Color(0xFF000000).copy(alpha = 0.6f)
-        isDark -> Color(0xFF16161A).copy(alpha = 0.65f)
-        else -> Color(0xFFFFFFFF).copy(alpha = 0.78f)
+        isAmoled -> Color(0xFF000000).copy(alpha = 0.65f)
+        isDark -> Color(0xFF16161A).copy(alpha = 0.72f)
+        else -> Color(0xFFFFFFFF).copy(alpha = 0.82f)
     }
     val glassBorder = when {
         !glassOn -> c.outlineVariant
@@ -796,20 +823,20 @@ fun LiquidMiniPlayer(
             .height(MiniHeight)
             .pressable(pressedScale = 0.98f, onClick = onExpand)
             .shadow(
-                elevation = if (isAmoled) 0.dp else if (isDark) 16.dp else 12.dp,
+                elevation = if (isAmoled) 0.dp else if (isDark) 12.dp else 10.dp,
                 shape = shape,
-                ambientColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.16f),
-                spotColor = Color.Black.copy(alpha = if (isDark) 0.55f else 0.22f),
+                ambientColor = Color.Black.copy(alpha = if (isDark) 0.35f else 0.14f),
+                spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.20f),
             )
             .then(
-                if (backdrop != null && GlassQuality.effectsSupported) {
+                if (backdrop != null && glassOn) {
                     Modifier.drawBackdrop(
                         backdrop = backdrop,
                         shape = { shape },
                         effects = {
                             vibrancy()
-                            blur(18f.dp.toPx())
-                            lens(18f.dp.toPx(), 18f.dp.toPx(), chromaticAberration = true)
+                            blur(12f.dp.toPx())
+                            lens(12f.dp.toPx(), 12f.dp.toPx(), chromaticAberration = false)
                         },
                         onDrawSurface = { drawRect(glassTint) },
                     )
@@ -821,7 +848,7 @@ fun LiquidMiniPlayer(
             .clip(shape)
     ) {
         if (state.isMusicMode) {
-            BitChordMiniDetails(state = state, interactive = true, backdrop = backdrop)
+            BitChordMiniDetails(state = state, interactive = true)
         } else {
             Row(
                 Modifier.fillMaxSize().padding(start = MiniThumbStart, end = 4.dp),
@@ -833,12 +860,10 @@ fun LiquidMiniPlayer(
                         .clip(RoundedCornerShape(MiniThumbRadius))
                         .background(Color.Black),
                 ) {
-                    if (showVideo) {
-                        Thumbnail(item.thumbnail, Modifier.fillMaxSize(), radius = 0)
-                        if (!AudioOnly.enabled) {
-                            Box(Modifier.fillMaxSize().aspectFit(state.stageAspect, cover = true)) {
-                                LocalVideoSurface.current(Modifier.fillMaxSize().aspectFit(state.videoAspect))
-                            }
+                    Thumbnail(item.thumbnail, Modifier.fillMaxSize(), radius = 0, videoId = item.id)
+                    if (showVideo && !AudioOnly.enabled) {
+                        Box(Modifier.fillMaxSize().aspectFit(state.stageAspect, cover = true)) {
+                            LocalVideoSurface.current(Modifier.fillMaxSize().aspectFit(state.videoAspect))
                         }
                     }
                 }
@@ -980,21 +1005,13 @@ fun MiniPlayer(
             }
         }
 
-        val progress = if (state.durationMs > 0) (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f
-        Box(
-            Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .height(2.dp)
-                .background(Color.White.copy(alpha = 0.38f)),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(progress)
-                    .background(Color(0xFFFF0000)),
-            )
-        }
+        MiniProgressBar(
+            state = state,
+            modifier = Modifier.align(Alignment.BottomStart),
+            trackColor = Color.White.copy(alpha = 0.38f),
+            fillColor = Color(0xFFFF0000),
+            heightDp = 2,
+        )
     }
 }
 
@@ -1067,25 +1084,13 @@ private fun RowScope.MiniDetails(state: PlayerState, interactive: Boolean) {
             }
         }
 
-        val progress = if (state.durationMs > 0) (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f
-        Box(
-            Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .height(3.dp)
-                .background(c.onSurface.copy(alpha = 0.1f))
-        ) {
-            Box(
-                Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(progress)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(Color(0xFFFF2D55), Color(0xFFFF0000)),
-                        ),
-                    ),
-            )
-        }
+        MiniProgressBar(
+            state = state,
+            modifier = Modifier.align(Alignment.BottomStart),
+            trackColor = c.onSurface.copy(alpha = 0.1f),
+            fillBrush = Brush.horizontalGradient(listOf(Color(0xFFFF2D55), Color(0xFFFF0000))),
+            heightDp = 3,
+        )
     }
 }
 
@@ -1747,26 +1752,10 @@ private fun transliterate(text: String): String {
 private fun androidx.compose.foundation.layout.BoxScope.BitChordMiniDetails(
     state: PlayerState,
     interactive: Boolean,
-    backdrop: Backdrop? = null,
 ) {
     val c = MaterialTheme.colorScheme
     val item = state.current ?: return
-    val glassCircle = if (backdrop != null) {
-        Modifier
-            .clip(CircleShape)
-            .liquidGlass(
-                backdrop,
-                glassSpec(
-                    shape = CircleShape,
-                    tint = glassFill(0.45f),
-                    blur = 12.dp,
-                    refractionHeight = 7.dp,
-                    refractionAmount = 10.dp,
-                ),
-            )
-    } else {
-        Modifier
-    }
+    val buttonBg = c.onSurface.copy(alpha = 0.08f)
     Row(
         Modifier
             .fillMaxSize()
@@ -1801,13 +1790,14 @@ private fun androidx.compose.foundation.layout.BoxScope.BitChordMiniDetails(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
 
         Box(
             Modifier
-                .size(38.dp)
-                .pressable(enabled = interactive, onClick = state::togglePlay)
-                .then(glassCircle),
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(buttonBg)
+                .pressable(enabled = interactive, onClick = state::togglePlay),
             contentAlignment = Alignment.Center,
         ) {
             if (state.isBuffering) {
@@ -1821,49 +1811,52 @@ private fun androidx.compose.foundation.layout.BoxScope.BitChordMiniDetails(
                     imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     contentDescription = if (state.isPlaying) "Pause" else "Play",
                     tint = c.onSurface,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
+        Spacer(Modifier.width(6.dp))
 
         Box(
             Modifier
-                .size(38.dp)
-                .pressable(enabled = interactive, onClick = state::skipNext)
-                .then(glassCircle),
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(buttonBg)
+                .pressable(enabled = interactive, onClick = state::skipNext),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 Icons.Rounded.SkipNext,
                 contentDescription = "Next",
                 tint = c.onSurface,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(22.dp),
             )
         }
+        Spacer(Modifier.width(6.dp))
 
         Box(
             Modifier
-                .size(36.dp)
-                .pressable(enabled = interactive, onClick = state::close)
-                .then(glassCircle),
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(buttonBg)
+                .pressable(enabled = interactive, onClick = state::close),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 Icons.Rounded.Close,
                 contentDescription = "Close",
                 tint = c.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(18.dp),
             )
         }
     }
 
-    val progress = if (state.durationMs > 0) (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f
-    Box(
-        Modifier
-            .align(Alignment.BottomStart)
-            .fillMaxWidth(progress)
-            .height(2.dp)
-            .background(c.primary),
+    MiniProgressBar(
+        state = state,
+        modifier = Modifier.align(Alignment.BottomStart),
+        trackColor = Color.Transparent,
+        fillColor = c.primary,
+        heightDp = 2,
     )
 }
 
