@@ -538,6 +538,7 @@ object StreamCache {
         entries[id]?.takeIf { System.currentTimeMillis() - it.loadedAt < MAX_AGE_MS }?.info
 
     private val inflight = ConcurrentHashMap<String, FutureTask<StreamInfo>>()
+    private val prefetcher = Executors.newFixedThreadPool(4)
 
     fun getOrLoad(id: String): StreamInfo {
         SessionWarmup.onPlaybackRequested()
@@ -578,12 +579,13 @@ object StreamCache {
             SessionWarmup.markWarm()
             if (!speculative) {
                 CaptionTracks.put(id, CaptionTracks.fromStreamInfo(it))
-                if (it.subtitles.isEmpty()) runCatching { CaptionTracks.load(id) }
+                if (it.subtitles.isEmpty()) {
+                    // Load fallback captions asynchronously so video playback never waits on timedtext
+                    prefetcher.execute { runCatching { CaptionTracks.load(id) } }
+                }
             }
         }
     }
-
-    private val prefetcher = Executors.newFixedThreadPool(4)
 
     fun prefetch(id: String, fromUserTap: Boolean = true) {
         if (fromUserTap) SessionWarmup.onPlaybackRequested()
@@ -641,7 +643,6 @@ object QualityPreference {
     var height: Int? = DEFAULT_VIDEO_HEIGHT
         private set
 
-    /** Prefer HDR when the screen and a decoder both support it. */
     var hdr by mutableStateOf(false)
         private set
 
