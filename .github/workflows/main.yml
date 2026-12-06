@@ -15,20 +15,6 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Restore Stable Working App (aec5061)
-        run: |
-          if ! git diff --quiet aec5061 HEAD -- . ':!.github/workflows/main.yml'; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git checkout aec5061 -- .
-            git checkout HEAD -- .github/workflows/main.yml
-            git add -A
-            git commit -m "Restore stable working version (aec5061) [skip ci]"
-            git push origin HEAD:main
-          fi
 
       - name: Ensure SSYouTube Name & Auto-Bump Version
         run: |
