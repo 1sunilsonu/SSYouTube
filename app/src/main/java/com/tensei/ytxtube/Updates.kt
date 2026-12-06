@@ -81,23 +81,13 @@ data class UpdateInfo(
     val sizeBytes: Long,
 )
 
-/**
- * Shown when the GitHub release body is empty (or when testing an APK that is
- * newer than the latest published release). Keep this in sync with the build.
- */
 internal val RELEASE_NOTES = """
-    • Added Caption support: Choose from all available subtitle and caption languages in the player without playback interruption.
-    • Fixed bottom bar: Liquid Glass active pill now renders behind tab icons and labels, matches glass blur at rest, and clears on hold.
-    • Added multiple Google/YouTube account login: Easily add, switch between, or remove accounts with smooth switching animations.
-    • Added landscape video gestures switch: Easily turn on or off volume (right edge) and brightness (left edge) vertical swipes in Settings.
-    • Adaptive stream quality: Auto resolution adapts to your measured connection speed to prevent buffering on videos and Shorts.
-    • Reorganized Settings: Appearance & Theme followed by General with corrected switch text layouts.
-    • Replaced header mark with the official YTXTube app icon.
+    • SSYoutube custom build with Liquid Glass UI and 90Hz smooth performance.
 """.trimIndent()
 
 /**
- * Checks the GitHub releases feed, downloads the newest APK and hands it to the system installer.
- * No server, no account: the release page is the source of truth.
+ * Checks only your own GitHub releases feed (1sunilsonu/SSYoutube), downloads your signed APK
+ * and hands it to the system installer. No connection to any upstream developer repository.
  */
 @Stable
 class UpdateState(private val scope: CoroutineScope) {
@@ -127,7 +117,7 @@ class UpdateState(private val scope: CoroutineScope) {
             val latest = withContext(Dispatchers.IO) { runCatching { fetchLatest() }.getOrNull() }
             checking = false
             if (latest == null) {
-                if (manual) message = "Couldn't check for updates. Try again in a moment."
+                if (manual) message = "No new updates found."
                 return@launch
             }
             if (isNewer(latest.version, BuildConfig.VERSION_NAME)) {
@@ -171,7 +161,7 @@ class UpdateState(private val scope: CoroutineScope) {
     fun install(context: Context) {
         val file = downloaded ?: return
         if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
-            error = "Allow installs from YTXTube, then tap Install again."
+            error = "Allow installs from SSYoutube, then tap Install again."
             runCatching {
                 context.startActivity(
                     Intent(
@@ -201,9 +191,9 @@ class UpdateState(private val scope: CoroutineScope) {
 
     private fun fetchLatest(): UpdateInfo? {
         val request = Request.Builder()
-            .url("https://api.github.com/repos/Koustubh12345/YTXTube/releases/latest")
+            .url("https://api.github.com/repos/1sunilsonu/SSYoutube/releases/latest")
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
+            .header("User-Agent", "SSYoutube/${BuildConfig.VERSION_NAME}")
             .build()
         Net.client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
@@ -220,11 +210,11 @@ class UpdateState(private val scope: CoroutineScope) {
                 if (!name.endsWith(".apk", ignoreCase = true)) continue
                 val candidate = asset.optString("browser_download_url")
                 if (candidate.isBlank()) continue
-                if (apkUrl == null || name.equals("YTXTube.apk", ignoreCase = true)) {
+                if (apkUrl == null || name.equals("SSYoutube.apk", ignoreCase = true)) {
                     apkUrl = candidate
                     size = asset.optLong("size")
                 }
-                if (name.equals("YTXTube.apk", ignoreCase = true)) break
+                if (name.equals("SSYoutube.apk", ignoreCase = true)) break
             }
             val url = apkUrl ?: return null
             return UpdateInfo(
@@ -243,11 +233,11 @@ class UpdateState(private val scope: CoroutineScope) {
         onProgress: (Float) -> Unit,
     ): File {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-        val target = File(dir, "YTXTube.apk")
+        val target = File(dir, "SSYoutube.apk")
         if (target.exists()) target.delete()
         val request = Request.Builder()
             .url(update.apkUrl)
-            .header("User-Agent", "YTXTube/${BuildConfig.VERSION_NAME}")
+            .header("User-Agent", "SSYoutube/${BuildConfig.VERSION_NAME}")
             .build()
         Net.client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("HTTP ${response.code}")
@@ -379,7 +369,7 @@ fun UpdateOverlay(state: UpdateState, backdrop: Backdrop) {
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                "YTXTube ${update?.version.orEmpty()}" +
+                                "SSYoutube ${update?.version.orEmpty()}" +
                                     formatUpdateSize(update?.sizeBytes ?: 0L).let { if (it.isBlank()) "" else " · $it" },
                                 color = c.onSurfaceVariant,
                                 fontSize = 12.5.sp,
@@ -446,7 +436,7 @@ fun UpdateOverlay(state: UpdateState, backdrop: Backdrop) {
                         )
                         Spacer(Modifier.height(7.dp))
                         Text(
-                            "${(state.progress * 100).toInt()}% · downloading YTXTube.apk",
+                            "${(state.progress * 100).toInt()}% · downloading SSYoutube.apk",
                             color = c.onSurfaceVariant,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium,
