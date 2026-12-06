@@ -175,7 +175,7 @@ class MainActivity : ComponentActivity() {
 
     private fun showCrashReportScreen(trace: String) {
         val prefs = getSharedPreferences("crash_log", MODE_PRIVATE)
-        prefs.edit().remove("last_crash").apply()
+        prefs.edit().remove("last_crash").commit()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -219,6 +219,14 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        // Detect if a native/shader crash killed the app during the previous startup
+        val bootPrefs = getSharedPreferences("startup_guard", MODE_PRIVATE)
+        val crashedDuringLastBoot = bootPrefs.getBoolean("boot_in_progress", false)
+        bootPrefs.edit().putBoolean("boot_in_progress", true).commit()
+        if (crashedDuringLastBoot) {
+            GlassQuality.setEnabled(false)
+        }
+
         try {
             SessionWarmup.init(this)
             enableEdgeToEdge()
@@ -231,11 +239,15 @@ class MainActivity : ComponentActivity() {
             ) {
                 notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
-            val shouldPlayWelcome = savedInstanceState == null && !ColdStartSplashState.hasPlayed
+            val shouldPlayWelcome = savedInstanceState == null && !ColdStartSplashState.hasPlayed && !crashedDuringLastBoot
             if (shouldPlayWelcome) {
                 ColdStartSplashState.hasPlayed = true
             }
             setContent {
+                LaunchedEffect(Unit) {
+                    delay(1500)
+                    bootPrefs.edit().putBoolean("boot_in_progress", false).apply()
+                }
                 YtxTubeTheme {
                     Box(modifier = Modifier.fillMaxSize()) {
                         YtxTubeApp()
@@ -246,6 +258,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } catch (t: Throwable) {
+            bootPrefs.edit().putBoolean("boot_in_progress", false).commit()
             showCrashReportScreen(t.stackTraceToString())
         }
     }
