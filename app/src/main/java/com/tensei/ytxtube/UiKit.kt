@@ -214,23 +214,21 @@ fun Modifier.overlayTouchBlock(): Modifier = composed {
     )
 }
 
-/** Fires stream extraction & media socket warm-up only on genuine press, ignoring scroll swipes. */
+/** Fires stream extraction & media socket warm-up on tap/hold, ignoring scroll swipes. */
 fun Modifier.prefetchOnPress(videoId: String): Modifier = pointerInput(videoId) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        val aborted = withTimeoutOrNull(80L) {
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                val change = event.changes.firstOrNull { it.id == down.id }
-                if (change == null || !change.pressed || (change.position - down.position).getDistance() > 18f) {
-                    return@withTimeoutOrNull true
-                }
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if ((change.position - down.position).getDistance() > 18f) {
+                break
             }
-            false
-        }
-        if (aborted == null) {
-            StreamCache.prefetch(videoId, fromUserTap = true)
-            Net.prewarmMediaConnection()
+            if (!change.pressed || change.uptimeMillis - down.uptimeMillis >= 70L) {
+                StreamCache.prefetch(videoId, fromUserTap = true)
+                Net.prewarmMediaConnection()
+                break
+            }
         }
     }
 }
@@ -259,7 +257,6 @@ fun Thumbnail(url: String?, modifier: Modifier = Modifier, radius: Int = 22, vid
                 .precision(Precision.INEXACT)
                 .crossfade(false)
                 .allowHardware(true)
-                .allowRgb565(true)
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .diskCachePolicy(CachePolicy.ENABLED)
                 .build()
