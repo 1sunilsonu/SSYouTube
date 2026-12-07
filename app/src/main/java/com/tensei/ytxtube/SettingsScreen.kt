@@ -1,10 +1,9 @@
 package com.tensei.ytxtube
 
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.WindowManager
@@ -38,14 +37,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
@@ -70,7 +67,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +74,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
+
+private const val DEVELOPER_TELEGRAM_URL = "https://t.me/Sunilsonuphotography"
 
 @Composable
 private fun isLightSettingsTheme(): Boolean =
@@ -251,6 +249,23 @@ private fun saveLiquidMiniPref(context: Context, enabled: Boolean) {
         .apply()
 }
 
+private fun openDeveloperTelegram(context: Context) {
+    val uri = Uri.parse(DEVELOPER_TELEGRAM_URL)
+    val telegramIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+        setPackage("org.telegram.messenger")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching {
+        context.startActivity(telegramIntent)
+    }.recoverCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }.onFailure {
+        android.widget.Toast.makeText(context, "Telegram could not be opened", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
 @Composable
 private fun DropletTogglePill(
     label: String,
@@ -335,7 +350,6 @@ fun SettingsScreen(
     var generalModExpanded by remember { mutableStateOf(false) }
     var languageExpanded by remember { mutableStateOf(false) }
     var storageExpanded by remember { mutableStateOf(false) }
-    var developerExpanded by remember { mutableStateOf(false) }
 
     var themeMode by remember { mutableStateOf(ThemeSettings.mode) }
     var refreshHz by remember { mutableStateOf(RefreshRateSettings.targetHz) }
@@ -1180,82 +1194,28 @@ fun SettingsScreen(
                         Icon(Icons.Rounded.ExpandMore, null, tint = c.onSurfaceVariant, modifier = Modifier.size(20.dp))
                     }
 
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(interactionSource = null, indication = null) {
                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                developerExpanded = !developerExpanded
+                                openDeveloperTelegram(context)
                             },
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Code, null, tint = c.onSurface, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(I18n.t("developer", "Developer"), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.onSurface)
-                                Text("Sunil Sonu · SS", fontSize = 12.sp, color = c.onSurfaceVariant)
-                            }
-                            Icon(
-                                if (developerExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                contentDescription = null,
-                                tint = c.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
+                        Icon(Icons.Rounded.Code, null, tint = c.onSurface, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(I18n.t("developer", "Developer"), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.onSurface)
+                            Text("Sunil Sonu · Message on Telegram", fontSize = 12.sp, color = c.onSurfaceVariant)
                         }
-
-                        AnimatedVisibility(
-                            visible = developerExpanded,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut(),
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .auroraWaterDroplet(isLight = isLight, accent = Color(0xFF4FB6E8), selected = true)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(34.dp)
-                                        .clip(CircleShape)
-                                        .auroraWaterDroplet(isLight = isLight, accent = Color(0xFF4FB6E8), selected = true)
-                                        .clickable(interactionSource = null, indication = null) {
-                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                            cm?.setPrimaryClip(ClipData.newPlainText("Developer", "Sunil Sonu · SS · SSYouTube v$versionName"))
-                                            android.widget.Toast.makeText(context, "Copied: Sunil Sonu · SS", android.widget.Toast.LENGTH_SHORT).show()
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Rounded.ContentCopy, null, tint = Color(0xFF12151C), modifier = Modifier.size(14.dp))
-                                        Spacer(Modifier.width(5.dp))
-                                        Text("Copy Tag", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF12151C))
-                                    }
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(34.dp)
-                                        .clip(CircleShape)
-                                        .auroraWaterDroplet(isLight = isLight, accent = Color(0xFFE58FB4), selected = true)
-                                        .clickable(interactionSource = null, indication = null) {
-                                            val share = Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(Intent.EXTRA_TEXT, "SSYouTube v$versionName · Built by Sunil Sonu (SS)")
-                                            }
-                                            context.startActivity(Intent.createChooser(share, "Share SSYouTube"))
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Rounded.Share, null, tint = Color(0xFF12151C), modifier = Modifier.size(14.dp))
-                                        Spacer(Modifier.width(5.dp))
-                                        Text("Share", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF12151C))
-                                    }
-                                }
-                            }
+                            Text("Telegram", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF12151C))
                         }
                     }
                 }
