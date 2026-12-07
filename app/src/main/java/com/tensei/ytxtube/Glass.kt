@@ -72,6 +72,18 @@ object GlassSettings {
     }
 }
 
+private val GlassSurfaceSheen = Brush.verticalGradient(
+    0f to Color.White.copy(alpha = 0.16f),
+    0.45f to Color.Transparent,
+    1f to Color.White.copy(alpha = 0.04f),
+)
+
+private val FallbackSurfaceSheen = Brush.verticalGradient(
+    0f to Color.White.copy(alpha = 0.18f),
+    0.5f to Color.Transparent,
+    1f to Color.Black.copy(alpha = 0.04f),
+)
+
 @Composable
 fun glassFill(alpha: Float = 1f): Color {
     if (!GlassQuality.effectsSupported) {
@@ -109,7 +121,7 @@ data class GlassSpec(
 fun glassSpec(
     shape: Shape = androidx.compose.foundation.shape.RoundedCornerShape(26.dp),
     tint: Color = glassFill(),
-    blur: Dp = 10.dp,
+    blur: Dp = 8.dp,
     refractionHeight: Dp = 14.dp,
     refractionAmount: Dp = 22.dp,
     shadow: Shadow? = Shadow.Default,
@@ -122,7 +134,7 @@ fun glassSpec(
         GlassSpec(
             shape = shape,
             tint = if (supported) tint else tint.copy(alpha = 1f),
-            blur = blur.coerceAtMost(10.dp),
+            blur = blur.coerceAtMost(8.dp),
             refractionHeight = refractionHeight.coerceAtMost(14.dp),
             refractionAmount = refractionAmount.coerceAtMost(22.dp),
             shadow = shadow,
@@ -156,13 +168,7 @@ fun Modifier.liquidGlass(backdrop: Backdrop, spec: GlassSpec): Modifier =
             innerShadow = spec.innerShadow?.let { s -> { s } },
             onDrawSurface = {
                 if (spec.tint.isSpecified) drawRect(spec.tint)
-                drawRect(
-                    Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = 0.16f),
-                        0.45f to Color.Transparent,
-                        1f to Color.White.copy(alpha = 0.04f),
-                    ),
-                )
+                drawRect(GlassSurfaceSheen)
             },
         )
     } else {
@@ -178,14 +184,6 @@ private fun Modifier.fallbackGlass(spec: GlassSpec): Modifier =
         this
             .clip(spec.shape)
             .background(spec.tint)
-            .drawBehind {
-                drawRect(
-                    Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = 0.18f),
-                        0.5f to Color.Transparent,
-                        1f to Color.Black.copy(alpha = 0.04f),
-                    ),
-                )
-            }
+            .drawBehind { drawRect(FallbackSurfaceSheen) }
             .border(1.dp, Color.White.copy(alpha = 0.24f), spec.shape)
     }
