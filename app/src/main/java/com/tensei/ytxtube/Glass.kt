@@ -73,9 +73,9 @@ object GlassSettings {
 }
 
 private val GlassSurfaceSheen = Brush.verticalGradient(
-    0f to Color.White.copy(alpha = 0.16f),
+    0f to Color.White.copy(alpha = 0.18f),
     0.45f to Color.Transparent,
-    1f to Color.White.copy(alpha = 0.04f),
+    1f to Color.White.copy(alpha = 0.05f),
 )
 
 private val FallbackSurfaceSheen = Brush.verticalGradient(
