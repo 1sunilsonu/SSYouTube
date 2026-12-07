@@ -117,6 +117,8 @@ import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -138,42 +140,107 @@ private class ShortsFeedState(
         private set
     var error by mutableStateOf<String?>(null)
         private set
-    private var next: String? = null
     private var loaded = false
-    private var fallbackCursor = 0
+    private var batchCursor = 0
 
     private val seen = HashSet<String>()
 
-    private val fallbackShortsQueries = listOf(
+    private val indianShortsQueries = listOf(
         "trending shorts india #shorts",
-        "viral shorts video #shorts",
-        "hindi song status shorts #shorts",
-        "comedy shorts viral india #shorts",
-        "new bollywood shorts #shorts",
-        "cricket shorts viral #shorts",
-        "dj remix shorts #shorts",
-        "amazing facts shorts hindi #shorts",
+        "hindi song status #shorts",
+        "new bollywood shorts viral #shorts",
+        "punjabi song status #shorts",
+        "rajasthani dj song status #shorts",
+        "indian viral shorts today #shorts",
+        "desi comedy shorts hindi #shorts",
+        "indian cricket viral #shorts",
+        "arijit singh status #shorts",
+        "haryanvi song status #shorts",
     )
 
-    private suspend fun fetchFallbackShorts(exclude: Set<String>): List<VideoItem> {
-        val collected = LinkedHashMap<String, VideoItem>()
-        repeat(2) {
-            val q = fallbackShortsQueries[fallbackCursor % fallbackShortsQueries.size]
-            fallbackCursor++
-            val page = withTimeoutOrNull(4_000L) {
-                runCatching { YouTube.searchPage(q, null) }.getOrNull()
+    private fun isShortFormat(v: VideoItem): Boolean {
+        if (v.isLive) return false
+        if (v.durationSec in 1..65) return true
+        if (v.durationSec <= 0) {
+            val t = v.title.lowercase()
+            return t.contains("#short") || t.contains("shorts") || t.contains("status")
+        }
+        return false
+    }
+
+    private suspend fun searchShortsForQuery(query: String, exclude: Set<String>): List<VideoItem> {
+        val page = withTimeoutOrNull(4_000L) {
+            runCatching { YouTube.searchPage(query, null) }.getOrNull()
+        } ?: return emptyList()
+
+        val strict = page.videos.filter { it.id !in exclude && isShortFormat(it) }
+        val pool = if (strict.size >= 4) {
+            strict
+        } else {
+            page.videos.filter { it.id !in exclude && !it.isLive && it.durationSec <= 90 }
+        }
+        return pool.shuffled()
+    }
+
+    private suspend fun fetchPersonalizedIndianShorts(ctx: Context?, exclude: Set<String>): List<VideoItem> {
+        ctx?.let {
+            runCatching { SearchHistory.init(it) }
+            runCatching { UserTasteStore.ensureInit(it) }
+        }
+
+        val searches = runCatching { SearchHistory.queries }.getOrDefault(emptyList())
+        val watched = runCatching { UserTasteStore.snapshot() }.getOrDefault(emptyList())
+
+        val searchQuery = if (searches.isNotEmpty()) {
+            val raw = searches[batchCursor % searches.size].trim()
+            if (raw.contains("short", ignoreCase = true)) raw else "$raw #shorts"
+        } else null
+
+        val tasteQuery = if (watched.isNotEmpty()) {
+            val entry = watched[batchCursor % watched.size]
+            val topic = entry.topic.ifBlank { entry.channel }.trim()
+            if (topic.isNotBlank()) "$topic #shorts" else null
+        } else null
+
+        val indiaQuery1 = indianShortsQueries[batchCursor % indianShortsQueries.size]
+        val indiaQuery2 = indianShortsQueries[(batchCursor + 3) % indianShortsQueries.size]
+        batchCursor++
+
+        return coroutineScope {
+            val searchDef = async {
+                if (!searchQuery.isNullOrBlank()) searchShortsForQuery(searchQuery, exclude).take(8) else emptyList()
             }
-            val raw = page?.videos.orEmpty()
-            val shortOnly = raw.filter { it.durationSec in 1..75 || it.durationSec <= 0 }
-            val candidates = if (shortOnly.isNotEmpty()) shortOnly else raw
-            for (v in candidates) {
-                if (v.id !in exclude) {
-                    collected.putIfAbsent(v.id, v)
+            val tasteDef = async {
+                if (!tasteQuery.isNullOrBlank() && tasteQuery != searchQuery) {
+                    searchShortsForQuery(tasteQuery, exclude).take(6)
+                } else emptyList()
+            }
+            val indiaDef1 = async { searchShortsForQuery(indiaQuery1, exclude).take(8) }
+            val indiaDef2 = async { searchShortsForQuery(indiaQuery2, exclude).take(8) }
+
+            val fromSearch = searchDef.await()
+            val fromTaste = tasteDef.await()
+            val fromIndia1 = indiaDef1.await()
+            val fromIndia2 = indiaDef2.await()
+
+            val merged = ArrayList<VideoItem>()
+            val batchIds = HashSet<String>()
+            fun addUnique(v: VideoItem?) {
+                if (v != null && v.id !in exclude && batchIds.add(v.id)) {
+                    merged.add(v)
                 }
             }
-            if (collected.size >= 8) return@repeat
+
+            // Interleave user's search Shorts + watch-taste Shorts + Indian trending Shorts
+            val maxRows = 10
+            for (i in 0 until maxRows) {
+                addUnique(fromSearch.getOrNull(i))
+                addUnique(fromTaste.getOrNull(i))
+                addUnique(fromIndia1.getOrNull(i))
+                addUnique(fromIndia2.getOrNull(i))
+            }
+            merged
         }
-        return collected.values.toList().shuffled()
     }
 
     fun load(ctx: Context? = null) {
@@ -181,17 +248,11 @@ private class ShortsFeedState(
         loading = true
         error = null
         scope.launch {
-            val primary = runCatching { InnerTube.shorts(null, seen) }.getOrNull()
-            val items = if (!primary?.videos.isNullOrEmpty()) {
-                primary!!.videos
-            } else {
-                fetchFallbackShorts(seen)
-            }
+            val items = fetchPersonalizedIndianShorts(ctx, seen)
             val merged = merge(items)
             if (merged.isNotEmpty()) {
                 videos = merged
                 seen += merged.map { it.id }
-                next = primary?.next ?: "fallback_shorts:$fallbackCursor"
                 loaded = true
                 error = null
             } else {
@@ -206,18 +267,11 @@ private class ShortsFeedState(
         refreshing = true
         error = null
         scope.launch {
-            val token = next?.takeUnless { it.startsWith("fallback_shorts:") }
-            val page = runCatching { InnerTube.newShorts(seen, token) }.getOrNull()
-            val primaryFresh = page?.videos?.filter { it.id !in seen }.orEmpty()
-            val list = when {
-                primaryFresh.isNotEmpty() -> primaryFresh
-                !page?.videos.isNullOrEmpty() -> page!!.videos
-                else -> fetchFallbackShorts(seen)
-            }
+            val fresh = fetchPersonalizedIndianShorts(ctx, seen)
+            val list = if (fresh.isNotEmpty()) fresh else fetchPersonalizedIndianShorts(ctx, emptySet())
             if (list.isNotEmpty()) {
                 videos = list
                 seen += list.map { it.id }
-                next = page?.next ?: "fallback_shorts:$fallbackCursor"
                 loaded = true
                 error = null
             } else {
@@ -238,18 +292,12 @@ private class ShortsFeedState(
         if (loading) return
         loading = true
         scope.launch {
-            val token = next?.takeUnless { it.startsWith("fallback_shorts:") }
-            val page = runCatching { InnerTube.shorts(token, seen) }.getOrNull()
             val known = videos.mapTo(HashSet()) { it.id }
-            var newItems = page?.videos?.filter { known.add(it.id) }.orEmpty()
-            if (newItems.isEmpty()) {
-                newItems = fetchFallbackShorts(known)
-            }
+            val newItems = fetchPersonalizedIndianShorts(ctx, known)
             if (newItems.isNotEmpty()) {
                 videos = videos + newItems
                 seen += newItems.map { it.id }
             }
-            next = page?.next ?: "fallback_shorts:$fallbackCursor"
             loading = false
         }
     }
@@ -444,6 +492,7 @@ fun ShortsScreen(
         if (currentId == null) return@LaunchedEffect
         SessionWarmup.onPlaybackRequested()
         SeenShorts.markSeen(context, currentId)
+        current?.let { runCatching { UserTasteStore.recordWatch(it) } }
         loading = true
         exo.pause()
         info = null
