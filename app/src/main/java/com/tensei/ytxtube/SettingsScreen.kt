@@ -75,15 +75,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
 
+@Composable
 private fun isLightSettingsTheme(): Boolean =
     !isSystemInDarkTheme() && ThemeSettings.mode != "dark" && ThemeSettings.mode != "amoled"
 
+@Composable
 private fun isAmoledSettingsTheme(): Boolean = ThemeSettings.mode == "amoled"
 
-/**
- * GPU-cached 3D Convex Water Droplet Pill / Orb matching the reference UI
- * without any per-frame backdrop capture lag during scrolling.
- */
 private fun Modifier.auroraWaterDroplet(
     isLight: Boolean,
     accent: Color? = null,
@@ -235,6 +233,24 @@ private fun calculateCacheMb(context: Context): Long {
     return bytes / (1024L * 1024L)
 }
 
+private fun persistThemeMode(context: Context, mode: String) {
+    runCatching {
+        val prefs = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
+        prefs.edit().putString("theme_mode", mode).putString("mode", mode).apply()
+        val prop = ThemeSettings::class.java.getDeclaredField("mode")
+        prop.isAccessible = true
+        prop.set(ThemeSettings, mode)
+    }
+}
+
+private fun persistLanguageCode(context: Context, code: String) {
+    runCatching {
+        val prefs = context.getSharedPreferences("language", Context.MODE_PRIVATE)
+        prefs.edit().putString("language_code", code).putString("lang", code).apply()
+        runCatching { LanguageSettings.init(context) }
+    }
+}
+
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
@@ -320,13 +336,13 @@ fun SettingsScreen(
     fun applyThemeMode(mode: String) {
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         themeMode = mode
-        runCatching { ThemeSettings.updateMode(mode) }
+        persistThemeMode(context, mode)
     }
 
     fun applyLanguage(code: String) {
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         langCode = code
-        runCatching { LanguageSettings.updateLanguage(code) }
+        persistLanguageCode(context, code)
     }
 
     fun clearAppCache() {
@@ -352,7 +368,6 @@ fun SettingsScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Top Header with 3D Water Droplet Back Button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -404,7 +419,6 @@ fun SettingsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // 1. YouTube Account Card with 3D Water Droplet "Sign in" Pill
             item(key = "account_card") {
                 val profile = Account.profile
                 Row(
@@ -486,7 +500,6 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. Customization — Inline Expandable Card with 3D Water Droplet Pills
             item(key = "customization_section") {
                 Text(
                     text = "Customization",
@@ -607,7 +620,6 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Display & Smoothness — Inline Expandable Refresh Rate Card
             item(key = "display_section") {
                 Text(
                     text = "Display & Smoothness",
@@ -729,7 +741,6 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. Player & Interface — General Modification
             item(key = "general_mod_section") {
                 Text(
                     text = "Player & Interface",
@@ -745,16 +756,11 @@ fun SettingsScreen(
                     trailingIcon = Icons.Rounded.ExpandMore,
                     onClick = {
                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        runCatching {
-                            context.startActivity(Intent(context, Class.forName("com.tensei.ytxtube.GeneralModActivity")))
-                        }.onFailure {
-                            android.widget.Toast.makeText(context, "All modifications are active", android.widget.Toast.LENGTH_SHORT).show()
-                        }
+                        android.widget.Toast.makeText(context, "All modifications are active", android.widget.Toast.LENGTH_SHORT).show()
                     },
                 )
             }
 
-            // 5. Language — Expandable Pill Row
             item(key = "language_section") {
                 Text(
                     text = "Language",
@@ -860,7 +866,6 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. Data & Storage — Expandable Storage & Cache Cleaner
             item(key = "storage_section") {
                 Text(
                     text = "Data & Storage",
@@ -958,7 +963,6 @@ fun SettingsScreen(
                 }
             }
 
-            // 7. About — Version, Check for updates, Developer
             item(key = "about_section") {
                 Text(
                     text = "About",
