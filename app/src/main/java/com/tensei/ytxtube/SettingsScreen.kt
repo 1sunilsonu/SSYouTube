@@ -1,7 +1,10 @@
 package com.tensei.ytxtube
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.WindowManager
@@ -35,12 +38,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
@@ -65,7 +70,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -233,6 +237,55 @@ private fun calculateCacheMb(context: Context): Long {
 }
 
 @Composable
+private fun DropletTogglePill(
+    label: String,
+    enabled: Boolean,
+    isLight: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.onSurface.copy(alpha = 0.05f))
+            .clickable(interactionSource = null, indication = null, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = c.onSurface,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .height(28.dp)
+                .clip(CircleShape)
+                .auroraWaterDroplet(
+                    isLight = isLight,
+                    accent = if (enabled) Color(0xFF39C2F0) else Color(0xFF9EB3C8),
+                    selected = enabled,
+                )
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (enabled) "ON" else "OFF",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF12151C),
+            )
+        }
+    }
+}
+
+@Composable
 fun SettingsScreen(
     onBack: () -> Unit,
     onSignIn: () -> Unit,
@@ -264,13 +317,24 @@ fun SettingsScreen(
 
     var themeExpanded by remember { mutableStateOf(true) }
     var refreshExpanded by remember { mutableStateOf(true) }
+    var generalModExpanded by remember { mutableStateOf(false) }
     var languageExpanded by remember { mutableStateOf(false) }
     var storageExpanded by remember { mutableStateOf(false) }
+    var developerExpanded by remember { mutableStateOf(false) }
 
     var themeMode by remember { mutableStateOf(ThemeSettings.mode) }
     var refreshHz by remember { mutableStateOf(RefreshRateSettings.targetHz) }
     var langCode by remember { mutableStateOf(LanguageSettings.currentCode) }
     var cacheMb by remember { mutableStateOf(calculateCacheMb(context)) }
+    var systemFont by remember { mutableStateOf(ThemeSettings.useSystemFont) }
+    var pipEnabled by remember { mutableStateOf(PipSettings.enabled) }
+    var liquidMini by remember { mutableStateOf(MiniPlayerSettings.useLiquidMiniPlayer) }
+    var gesturesEnabled by remember {
+        mutableStateOf(
+            context.getSharedPreferences("player_prefs", Context.MODE_PRIVATE)
+                .getBoolean("video_gestures", true)
+        )
+    }
 
     LaunchedEffect(Unit) {
         ThemeSettings.init(context)
@@ -279,6 +343,9 @@ fun SettingsScreen(
         refreshHz = RefreshRateSettings.targetHz
         langCode = LanguageSettings.currentCode
         cacheMb = calculateCacheMb(context)
+        systemFont = ThemeSettings.useSystemFont
+        pipEnabled = PipSettings.enabled
+        liquidMini = MiniPlayerSettings.useLiquidMiniPlayer
     }
 
     fun applyRefreshRate(hz: Int) {
@@ -335,7 +402,7 @@ fun SettingsScreen(
     }
 
     val versionName = remember(context) {
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.3.156"
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.3.160"
     }
 
     Column(
@@ -726,16 +793,116 @@ fun SettingsScreen(
                     color = c.onSurface,
                     modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
                 )
-                SettingsAuroraRow(
-                    icon = Icons.Rounded.Tune,
-                    title = I18n.t("general_modification", "General Modification"),
-                    subtitle = I18n.t("general_modification_sub", "Font, gestures, quality & downloads"),
-                    trailingIcon = Icons.Rounded.ExpandMore,
-                    onClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        android.widget.Toast.makeText(context, "All modifications are active", android.widget.Toast.LENGTH_SHORT).show()
-                    },
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pastelAuroraCard()
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(interactionSource = null, indication = null) {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                generalModExpanded = !generalModExpanded
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(c.onSurface.copy(alpha = 0.08f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Rounded.Tune,
+                                contentDescription = null,
+                                tint = c.onSurface,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                I18n.t("general_modification", "General Modification"),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                color = c.onSurface,
+                            )
+                            Text(
+                                I18n.t("general_modification_sub", "Font, gestures, quality & downloads"),
+                                fontSize = 12.5.sp,
+                                color = c.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            if (generalModExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = c.onSurface,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = generalModExpanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            DropletTogglePill(
+                                label = I18n.t("use_system_font", "Use System Font"),
+                                enabled = systemFont,
+                                isLight = isLight,
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    systemFont = !systemFont
+                                    ThemeSettings.updateUseSystemFont(systemFont)
+                                },
+                            )
+                            DropletTogglePill(
+                                label = I18n.t("video_gestures", "Video gestures"),
+                                enabled = gesturesEnabled,
+                                isLight = isLight,
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    gesturesEnabled = !gesturesEnabled
+                                    context.getSharedPreferences("player_prefs", Context.MODE_PRIVATE)
+                                        .edit()
+                                        .putBoolean("video_gestures", gesturesEnabled)
+                                        .apply()
+                                },
+                            )
+                            DropletTogglePill(
+                                label = I18n.t("enable_pip", "Picture-in-Picture (PiP)"),
+                                enabled = pipEnabled,
+                                isLight = isLight,
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    pipEnabled = !pipEnabled
+                                    PipSettings.enabled = pipEnabled
+                                },
+                            )
+                            DropletTogglePill(
+                                label = I18n.t("enable_liquid_mini_player", "Enable Liquid Mini Player"),
+                                enabled = liquidMini,
+                                isLight = isLight,
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    liquidMini = !liquidMini
+                                    MiniPlayerSettings.useLiquidMiniPlayer = liquidMini
+                                },
+                            )
+                        }
+                    }
+                }
             }
 
             item(key = "language_section") {
@@ -955,7 +1122,15 @@ fun SettingsScreen(
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(interactionSource = null, indication = null) {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                android.widget.Toast.makeText(context, "SSYouTube v$versionName is up to date", android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Icon(Icons.Rounded.Info, null, tint = c.onSurface, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
@@ -990,57 +1165,86 @@ fun SettingsScreen(
                         Icon(Icons.Rounded.ExpandMore, null, tint = c.onSurfaceVariant, modifier = Modifier.size(20.dp))
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Code, null, tint = c.onSurface, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(I18n.t("developer", "Developer"), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.onSurface)
-                            Text("Sunil Sonu · SS", fontSize = 12.sp, color = c.onSurfaceVariant)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(interactionSource = null, indication = null) {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                developerExpanded = !developerExpanded
+                            },
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Code, null, tint = c.onSurface, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(I18n.t("developer", "Developer"), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.onSurface)
+                                Text("Sunil Sonu · SS", fontSize = 12.sp, color = c.onSurfaceVariant)
+                            }
+                            Icon(
+                                if (developerExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = c.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = developerExpanded,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .clip(CircleShape)
+                                        .auroraWaterDroplet(isLight = isLight, accent = Color(0xFF4FB6E8), selected = true)
+                                        .clickable(interactionSource = null, indication = null) {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("Developer", "Sunil Sonu · SS · SSYouTube v$versionName"))
+                                            android.widget.Toast.makeText(context, "Copied: Sunil Sonu · SS", android.widget.Toast.LENGTH_SHORT).show()
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Rounded.ContentCopy, null, tint = Color(0xFF12151C), modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Copy Tag", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF12151C))
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .clip(CircleShape)
+                                        .auroraWaterDroplet(isLight = isLight, accent = Color(0xFFE58FB4), selected = true)
+                                        .clickable(interactionSource = null, indication = null) {
+                                            val share = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_TEXT, "SSYouTube v$versionName · Built by Sunil Sonu (SS)")
+                                            }
+                                            context.startActivity(Intent.createChooser(share, "Share SSYouTube"))
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Rounded.Share, null, tint = Color(0xFF12151C), modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Share", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF12151C))
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun SettingsAuroraRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    trailingIcon: ImageVector,
-    onClick: () -> Unit,
-) {
-    val c = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .pastelAuroraCard()
-            .clickable(interactionSource = null, indication = null, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(c.onSurface.copy(alpha = 0.08f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = c.onSurface, modifier = Modifier.size(20.dp))
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = c.onSurface)
-            Text(
-                subtitle,
-                fontSize = 12.5.sp,
-                color = c.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Icon(trailingIcon, contentDescription = null, tint = c.onSurface, modifier = Modifier.size(22.dp))
     }
 }
