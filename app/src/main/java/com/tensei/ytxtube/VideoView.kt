@@ -957,7 +957,13 @@ fun QualitySheet(state: PlayerState, onDismiss: () -> Unit) {
     val chosen = QualityPreference.height
     val chosenHdr = QualityPreference.hdr
     var showAdvanced by remember { mutableStateOf(chosen != null) }
-    val activeResLabel = state.decodedHeight?.let { "${it}p" } ?: chosen?.let { "${it}p" } ?: "Auto"
+    val activeFpsSuffix = (state.playingFps ?: chosen?.let { details.fpsByHeight[it] })
+        ?.takeIf { it > 30 }
+        ?.toString()
+        .orEmpty()
+    val activeResLabel = state.decodedHeight?.let { "${it}p${activeFpsSuffix}" }
+        ?: chosen?.let { "${it}p${activeFpsSuffix}" }
+        ?: "Auto"
 
     val qualities = details.qualities.ifEmpty {
         if (state.current?.isLive == true || details.item.isLive) {
@@ -1037,8 +1043,9 @@ fun QualitySheet(state: PlayerState, onDismiss: () -> Unit) {
                     onDismiss()
                 }
                 qualities.forEach { h ->
+                    val fpsSuffix = details.fpsByHeight[h]?.takeIf { it > 30 }?.toString().orEmpty()
                     QualityPresetRow(
-                        title = "${h}p",
+                        title = "${h}p${fpsSuffix}",
                         subtitle = qualityTag(h),
                         selected = chosen == h && !chosenHdr,
                     ) {
@@ -1047,8 +1054,9 @@ fun QualitySheet(state: PlayerState, onDismiss: () -> Unit) {
                     }
                 }
                 details.hdrQualities.forEach { h ->
+                    val fpsSuffix = details.fpsByHeight[h]?.takeIf { it > 30 }?.toString().orEmpty()
                     QualityPresetRow(
-                        title = "${h}p HDR",
+                        title = "${h}p${fpsSuffix} HDR",
                         subtitle = listOfNotNull("HDR", qualityTag(h)).joinToString(" · "),
                         selected = chosen == h && chosenHdr,
                     ) {
@@ -1194,7 +1202,11 @@ fun PlayerSettingsSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () ->
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
             ) {
-                val qualityText = (state.decodedHeight?.let { "${it}p" } ?: state.details?.quality) ?: "Auto"
+                val fpsSuffix = (state.playingFps ?: QualityPreference.height?.let { state.details?.fpsByHeight?.get(it) })
+                    ?.takeIf { it > 30 }
+                    ?.toString()
+                    .orEmpty()
+                val qualityText = (state.decodedHeight?.let { "${it}p${fpsSuffix}" } ?: state.details?.quality) ?: "Auto"
                 PlayerSettingItem(
                     icon = Icons.Rounded.HighQuality,
                     title = "Quality",
