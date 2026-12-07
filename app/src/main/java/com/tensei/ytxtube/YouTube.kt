@@ -100,6 +100,7 @@ data class VideoDetails(
     val quality: String?,
     val qualities: List<Int>,
     val hdrQualities: List<Int> = emptyList(),
+    val fpsByHeight: Map<Int, Int> = emptyMap(),
     val aspect: Float? = null,
 )
 
@@ -334,6 +335,8 @@ object YouTube {
         val info = StreamCache.getOrLoad(id)
         HdrFormats.install(id, info)
         val picked = StreamSelection.pick(info)
+        val fpsMap = StreamSelection.fpsByHeight(info)
+        val pickedFpsTag = picked.playedFps?.takeIf { it > 30 }?.toString().orEmpty()
         val isLive = info.streamType == StreamType.LIVE_STREAM
         VideoDetails(
             item = VideoItem(
@@ -358,10 +361,11 @@ object YouTube {
                 if (list.isNotEmpty()) list else fetchFallbackRelated(id, info.name)
             },
             playable = picked.isPlayable,
-            quality = picked.playedHeight?.let { "${it}p${if (picked.hdr) " HDR" else ""}" }
+            quality = picked.playedHeight?.let { "${it}p${pickedFpsTag}${if (picked.hdr) " HDR" else ""}" }
                 ?: if (isLive) "Live" else null,
             qualities = StreamSelection.heights(info),
             hdrQualities = StreamSelection.hdrHeights(info),
+            fpsByHeight = fpsMap,
             aspect = (if (picked.usesSeparate) picked.video else picked.muxed)
                 ?.takeIf { it.width > 0 && it.height > 0 }?.let { it.width.toFloat() / it.height },
         )
@@ -816,6 +820,8 @@ object StreamSelection {
 
         val playedHeight: Int? get() = (if (usesSeparate) video?.tier() else muxed?.tier())?.takeIf { it > 0 }
 
+        val playedFps: Int? get() = (if (usesSeparate) video?.fps else muxed?.fps)?.takeIf { it > 0 }
+
         val hdr: Boolean get() = (if (usesSeparate) video else muxed)?.let(HdrSupport::isHdrCodec) == true
     }
 
@@ -1044,6 +1050,23 @@ object StreamSelection {
     }
 
     fun hdrHeights(info: StreamInfo): List<Int> = HdrFormats.hdrHeights(info)
+
+    fun fpsByHeight(info: StreamInfo): Map<Int, Int> {
+        val allProgressive = info.videoOnlyStreams
+            .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.height > 0 && it.fps > 0 }
+        val progressive = allProgressive.filterNot(HdrSupport::isHdrCodec).ifEmpty { allProgressive }
+        if (progressive.isNotEmpty()) {
+            return progressive.groupBy { it.tier() }
+                .mapValues { (_, streams) -> streams.maxOf { it.fps } }
+        }
+        val muxed = info.videoStreams
+            .filter { it.isUrl && it.height > 0 && it.fps > 0 }
+        if (muxed.isNotEmpty()) {
+            return muxed.groupBy { it.tier() }
+                .mapValues { (_, streams) -> streams.maxOf { it.fps } }
+        }
+        return emptyMap()
+    }
 
     fun heights(info: StreamInfo): List<Int> {
         val allProgressive = info.videoOnlyStreams
