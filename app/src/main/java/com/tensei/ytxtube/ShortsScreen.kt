@@ -11,11 +11,14 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -45,6 +48,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Comment
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -70,7 +74,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -80,6 +86,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -89,6 +96,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -123,6 +131,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import org.schabi.newpipe.extractor.stream.Stream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import kotlin.math.absoluteValue
@@ -145,27 +154,109 @@ private class ShortsFeedState(
 
     private val seen = HashSet<String>()
 
-    private val indianShortsQueries = listOf(
-        "trending shorts india #shorts",
-        "hindi song status #shorts",
-        "new bollywood shorts viral #shorts",
-        "punjabi song status #shorts",
-        "rajasthani dj song status #shorts",
-        "indian viral shorts today #shorts",
-        "desi comedy shorts hindi #shorts",
-        "indian cricket viral #shorts",
-        "arijit singh status #shorts",
-        "haryanvi song status #shorts",
+    private val curatedShortsQueries = listOf(
+        "trending shorts india",
+        "bollywood song shorts official",
+        "arijit singh shorts",
+        "punjabi song shorts official",
+        "cricket highlights shorts india",
+        "stand up comedy shorts india",
+        "rajasthani song shorts",
+        "indian street food shorts",
+        "tech shorts hindi",
+        "south movie scene shorts hindi",
     )
+
+    private fun isSpamLowQuality(v: VideoItem): Boolean {
+        val hashtags = v.title.count { it == '#' }
+        val lower = v.title.lowercase()
+        val hasSpamTags = "#viralshorts" in lower || "#viralvideo" in lower || "#youtubeshorts" in lower
+        if (hashtags >= 4) return true
+        if (hasSpamTags && v.views in 0..5_000L) return true
+        if (v.views in 0..300L) return true
+        return false
+    }
 
     private fun isShortFormat(v: VideoItem): Boolean {
         if (v.isLive) return false
-        if (v.durationSec in 1..65) return true
+        if (isSpamLowQuality(v)) return false
+        if (v.durationSec in 5..65) return true
         if (v.durationSec <= 0) {
             val t = v.title.lowercase()
-            return t.contains("#short") || t.contains("shorts") || t.contains("status")
+            return t.contains("#short") || t.contains("shorts")
         }
         return false
+    }
+
+    private suspend fun fetchNativeFeShorts(exclude: Set<String>): List<VideoItem> {
+        return withTimeoutOrNull(4_000L) {
+            runCatching {
+                val root = InnerTube.postAny("browse", JSONObject().put("browseId", "FEshorts"))
+                val out = LinkedHashMap<String, VideoItem>()
+                root.walk { key, obj ->
+                    when (key) {
+                        "shortsLockupViewModel" -> {
+                            val vid = obj.optJSONObject("onTap")
+                                ?.optJSONObject("innertubeCommand")
+                                ?.optJSONObject("reelWatchEndpoint")
+                                ?.optString("videoId")
+                                .orEmpty()
+                            if (vid.isNotBlank() && vid !in exclude && vid !in out) {
+                                val meta = obj.optJSONObject("overlayMetadata")
+                                val title = meta?.optJSONObject("primaryText")?.optString("content").orEmpty()
+                                val thumb = obj.optJSONObject("thumbnail")
+                                    ?.optJSONArray("sources")
+                                    ?.let { arr -> arr.optJSONObject(arr.length() - 1)?.optString("url") }
+                                    ?: feedThumbnailUrl(vid)
+                                if (title.isNotBlank()) {
+                                    out[vid] = VideoItem(
+                                        id = vid,
+                                        title = title,
+                                        channel = "YouTube Shorts",
+                                        channelUrl = null,
+                                        thumbnail = thumb,
+                                        avatar = null,
+                                        durationSec = 30L,
+                                        views = -1L,
+                                        uploaded = null,
+                                        isLive = false,
+                                    )
+                                }
+                            }
+                        }
+                        "reelItemRenderer" -> {
+                            val vid = obj.optString("videoId")
+                            if (vid.isNotBlank() && vid !in exclude && vid !in out) {
+                                val title = obj.optJSONObject("headline")?.let { h ->
+                                    h.optString("simpleText").ifBlank {
+                                        h.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
+                                    }
+                                }.orEmpty()
+                                val thumb = obj.optJSONObject("thumbnail")
+                                    ?.optJSONArray("thumbnails")
+                                    ?.let { arr -> arr.optJSONObject(arr.length() - 1)?.optString("url") }
+                                    ?: feedThumbnailUrl(vid)
+                                if (title.isNotBlank()) {
+                                    out[vid] = VideoItem(
+                                        id = vid,
+                                        title = title,
+                                        channel = "YouTube Shorts",
+                                        channelUrl = null,
+                                        thumbnail = thumb,
+                                        avatar = null,
+                                        durationSec = 30L,
+                                        views = -1L,
+                                        uploaded = null,
+                                        isLive = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                out.values.toList().shuffled()
+            }.getOrDefault(emptyList())
+        }.orEmpty()
     }
 
     private suspend fun searchShortsForQuery(query: String, exclude: Set<String>): List<VideoItem> {
@@ -174,15 +265,15 @@ private class ShortsFeedState(
         } ?: return emptyList()
 
         val strict = page.videos.filter { it.id !in exclude && isShortFormat(it) }
-        val pool = if (strict.size >= 4) {
+        val pool = if (strict.size >= 3) {
             strict
         } else {
-            page.videos.filter { it.id !in exclude && !it.isLive && it.durationSec <= 90 }
+            page.videos.filter { it.id !in exclude && !it.isLive && !isSpamLowQuality(it) && it.durationSec <= 75 }
         }
-        return pool.shuffled()
+        return pool.sortedByDescending { it.views }.take(12).shuffled()
     }
 
-    private suspend fun fetchPersonalizedIndianShorts(ctx: Context?, exclude: Set<String>): List<VideoItem> {
+    private suspend fun fetchPersonalizedOfficialShorts(ctx: Context?, exclude: Set<String>): List<VideoItem> {
         ctx?.let {
             runCatching { SearchHistory.init(it) }
             runCatching { UserTasteStore.ensureInit(it) }
@@ -193,20 +284,21 @@ private class ShortsFeedState(
 
         val searchQuery = if (searches.isNotEmpty()) {
             val raw = searches[batchCursor % searches.size].trim()
-            if (raw.contains("short", ignoreCase = true)) raw else "$raw #shorts"
+            if (raw.contains("short", ignoreCase = true)) raw else "$raw shorts"
         } else null
 
         val tasteQuery = if (watched.isNotEmpty()) {
             val entry = watched[batchCursor % watched.size]
             val topic = entry.topic.ifBlank { entry.channel }.trim()
-            if (topic.isNotBlank()) "$topic #shorts" else null
+            if (topic.isNotBlank()) "$topic shorts" else null
         } else null
 
-        val indiaQuery1 = indianShortsQueries[batchCursor % indianShortsQueries.size]
-        val indiaQuery2 = indianShortsQueries[(batchCursor + 3) % indianShortsQueries.size]
+        val curated1 = curatedShortsQueries[batchCursor % curatedShortsQueries.size]
+        val curated2 = curatedShortsQueries[(batchCursor + 4) % curatedShortsQueries.size]
         batchCursor++
 
         return coroutineScope {
+            val nativeDef = async { fetchNativeFeShorts(exclude).take(14) }
             val searchDef = async {
                 if (!searchQuery.isNullOrBlank()) searchShortsForQuery(searchQuery, exclude).take(8) else emptyList()
             }
@@ -215,13 +307,14 @@ private class ShortsFeedState(
                     searchShortsForQuery(tasteQuery, exclude).take(6)
                 } else emptyList()
             }
-            val indiaDef1 = async { searchShortsForQuery(indiaQuery1, exclude).take(8) }
-            val indiaDef2 = async { searchShortsForQuery(indiaQuery2, exclude).take(8) }
+            val curatedDef1 = async { searchShortsForQuery(curated1, exclude).take(8) }
+            val curatedDef2 = async { searchShortsForQuery(curated2, exclude).take(8) }
 
+            val fromNative = nativeDef.await()
             val fromSearch = searchDef.await()
             val fromTaste = tasteDef.await()
-            val fromIndia1 = indiaDef1.await()
-            val fromIndia2 = indiaDef2.await()
+            val fromCurated1 = curatedDef1.await()
+            val fromCurated2 = curatedDef2.await()
 
             val merged = ArrayList<VideoItem>()
             val batchIds = HashSet<String>()
@@ -231,13 +324,13 @@ private class ShortsFeedState(
                 }
             }
 
-            // Interleave user's search Shorts + watch-taste Shorts + Indian trending Shorts
-            val maxRows = 10
+            val maxRows = 14
             for (i in 0 until maxRows) {
+                addUnique(fromNative.getOrNull(i))
                 addUnique(fromSearch.getOrNull(i))
                 addUnique(fromTaste.getOrNull(i))
-                addUnique(fromIndia1.getOrNull(i))
-                addUnique(fromIndia2.getOrNull(i))
+                addUnique(fromCurated1.getOrNull(i))
+                addUnique(fromCurated2.getOrNull(i))
             }
             merged
         }
@@ -248,7 +341,7 @@ private class ShortsFeedState(
         loading = true
         error = null
         scope.launch {
-            val items = fetchPersonalizedIndianShorts(ctx, seen)
+            val items = fetchPersonalizedOfficialShorts(ctx, seen)
             val merged = merge(items)
             if (merged.isNotEmpty()) {
                 videos = merged
@@ -267,8 +360,8 @@ private class ShortsFeedState(
         refreshing = true
         error = null
         scope.launch {
-            val fresh = fetchPersonalizedIndianShorts(ctx, seen)
-            val list = if (fresh.isNotEmpty()) fresh else fetchPersonalizedIndianShorts(ctx, emptySet())
+            val fresh = fetchPersonalizedOfficialShorts(ctx, seen)
+            val list = if (fresh.isNotEmpty()) fresh else fetchPersonalizedOfficialShorts(ctx, emptySet())
             if (list.isNotEmpty()) {
                 videos = list
                 seen += list.map { it.id }
@@ -293,7 +386,7 @@ private class ShortsFeedState(
         loading = true
         scope.launch {
             val known = videos.mapTo(HashSet()) { it.id }
-            val newItems = fetchPersonalizedIndianShorts(ctx, known)
+            val newItems = fetchPersonalizedOfficialShorts(ctx, known)
             if (newItems.isNotEmpty()) {
                 videos = videos + newItems
                 seen += newItems.map { it.id }
@@ -317,6 +410,7 @@ fun ShortsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
+    val haptic = LocalHapticFeedback.current
 
     val view = androidx.compose.ui.platform.LocalView.current
     val dark = isDarkTheme()
@@ -421,6 +515,7 @@ fun ShortsScreen(
     var likeBump by remember { mutableIntStateOf(0) }
     var dislikeBump by remember { mutableIntStateOf(0) }
     var subscribed by remember { mutableStateOf(false) }
+    var doubleTapHeartVisible by remember { mutableStateOf(false) }
     val comments = remember { CommentsState(scope) }
     var commentsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(commentsOpen) { onCommentsOpenChange(commentsOpen) }
@@ -429,11 +524,39 @@ fun ShortsScreen(
     var scrubbing by remember { mutableStateOf(false) }
     var scrubPosition by remember { mutableLongStateOf(0L) }
 
+    LaunchedEffect(doubleTapHeartVisible) {
+        if (doubleTapHeartVisible) {
+            delay(750L)
+            doubleTapHeartVisible = false
+        }
+    }
+
     fun togglePlayback() {
         if (exo.playWhenReady && exo.playbackState == Player.STATE_READY) {
             exo.pause()
         } else {
             exo.playWhenReady = true
+        }
+    }
+
+    fun triggerLike(item: VideoItem, forceLikeOnly: Boolean = false) {
+        val beforeLiked = liked
+        val beforeDisliked = disliked
+        val next = if (forceLikeOnly) true else !beforeLiked
+        if (forceLikeOnly && beforeLiked) {
+            doubleTapHeartVisible = true
+            return
+        }
+        liked = next
+        if (next) disliked = false
+        likeBump += (if (next) 1 else 0) - (if (beforeLiked) 1 else 0)
+        if (beforeDisliked) dislikeBump -= 1
+        if (forceLikeOnly) doubleTapHeartVisible = true
+        if (Account.signedIn) {
+            val target = if (next) LikeStatus.Like else LikeStatus.None
+            scope.launch {
+                runCatching { InnerTube.setLike(item.id, target) }
+            }
         }
     }
 
@@ -506,6 +629,7 @@ fun ShortsScreen(
         likeBump = 0
         dislikeBump = 0
         subscribed = false
+        doubleTapHeartVisible = false
         commentsOpen = false
         downloadOpen = false
         scrubbing = false
@@ -630,11 +754,12 @@ fun ShortsScreen(
                 Box(
                     Modifier
                         .fillMaxSize()
+                        .clipToBounds()
                         .graphicsLayer {
-                            val s = 1f - 0.05f * pageOffset
+                            val s = 1f - 0.04f * pageOffset
                             scaleX = s
                             scaleY = s
-                            alpha = 1f - 0.3f * pageOffset
+                            alpha = 1f - 0.25f * pageOffset
                         }
                         .then(
                             if (TvMode.isTv) Modifier
@@ -675,7 +800,11 @@ fun ShortsScreen(
                 ) {
                     Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
                         if (index == page && playError == null) {
-                            ShortsVideo(exo, Modifier.fillMaxSize())
+                            ShortsVideo(
+                                player = exo,
+                                fallbackThumb = item.thumbnail ?: feedThumbnailUrl(item.id),
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         } else {
                             AsyncImage(
                                 model = item.thumbnail ?: feedThumbnailUrl(item.id),
@@ -683,7 +812,7 @@ fun ShortsScreen(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
                             )
-                            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)))
+                            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.22f)))
                             if (index != page) {
                                 Icon(
                                     Icons.Rounded.PlayArrow,
@@ -698,21 +827,21 @@ fun ShortsScreen(
                             Box(
                                 Modifier
                                     .fillMaxWidth()
-                                    .height(220.dp)
+                                    .height(240.dp)
                                     .align(Alignment.BottomCenter)
                                     .background(
                                         Brush.verticalGradient(
-                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
+                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
                                         ),
                                     ),
                             )
                             Box(
                                 Modifier
                                     .fillMaxWidth()
-                                    .height(130.dp)
+                                    .height(120.dp)
                                     .background(
                                         Brush.verticalGradient(
-                                            listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent),
+                                            listOf(Color.Black.copy(alpha = 0.52f), Color.Transparent),
                                         ),
                                     ),
                             )
@@ -723,14 +852,18 @@ fun ShortsScreen(
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .pointerInput(index == page) {
+                            .pointerInput(index == page, item.id) {
                                 if (index != page) return@pointerInput
                                 detectTapGestures(
                                     onTap = { togglePlayback() },
+                                    onDoubleTap = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        triggerLike(item, forceLikeOnly = true)
+                                    },
                                     onPress = {
                                         var activated = false
                                         val holdJob = scope.launch {
-                                            kotlinx.coroutines.delay(200)
+                                            kotlinx.coroutines.delay(220)
                                             activated = true
                                             is2xSpeed = true
                                             exo.setPlaybackSpeed(2.0f)
@@ -748,6 +881,20 @@ fun ShortsScreen(
                                 )
                             },
                     )
+
+                    AnimatedVisibility(
+                        visible = doubleTapHeartVisible && index == page,
+                        enter = scaleIn(spring(dampingRatio = 0.45f, stiffness = 420f)) + fadeIn(tween(120)),
+                        exit = scaleOut(tween(220)) + fadeOut(tween(220)),
+                        modifier = Modifier.align(Alignment.Center),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Favorite,
+                            contentDescription = null,
+                            tint = Color(0xFFFF2D55),
+                            modifier = Modifier.size(92.dp),
+                        )
+                    }
 
                     if (is2xSpeed && index == page) {
                         Box(
@@ -867,21 +1014,7 @@ fun ShortsScreen(
                             disliked = disliked,
                             likeCount = currentLikeCount,
                             dislikes = currentDislikes,
-                            onLike = {
-                                val beforeLiked = liked
-                                val beforeDisliked = disliked
-                                val next = !beforeLiked
-                                liked = next
-                                if (next) disliked = false
-                                likeBump += (if (next) 1 else 0) - (if (beforeLiked) 1 else 0)
-                                if (beforeDisliked) dislikeBump -= 1
-                                if (Account.signedIn) {
-                                    val target = if (next) LikeStatus.Like else LikeStatus.None
-                                    scope.launch {
-                                        runCatching { InnerTube.setLike(item.id, target) }
-                                    }
-                                }
-                            },
+                            onLike = { triggerLike(item, forceLikeOnly = false) },
                             onDislike = {
                                 val beforeLiked = liked
                                 val beforeDisliked = disliked
@@ -1250,6 +1383,10 @@ private fun ShortsDetails(
     onOpenChannel: () -> Unit,
 ) {
     val channel = info?.uploaderName?.ifBlank { null } ?: item.channel.ifBlank { "YouTube" }
+    var expandedTitle by remember(item.id) { mutableStateOf(false) }
+    val audioTitle = remember(info, channel) {
+        "Original sound · $channel"
+    }
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.pressable(onClick = onOpenChannel)) {
@@ -1297,23 +1434,28 @@ private fun ShortsDetails(
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            info?.name?.ifBlank { null } ?: item.title,
+            text = info?.name?.ifBlank { null } ?: item.title,
             color = Color.White,
             fontSize = 14.sp,
             lineHeight = 19.sp,
             fontWeight = FontWeight.Medium,
-            maxLines = 2,
+            maxLines = if (expandedTitle) 5 else 2,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clickable(interactionSource = null, indication = null) {
+                expandedTitle = !expandedTitle
+            },
         )
         Spacer(Modifier.height(7.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(5.dp))
             Text(
-                "Shorts",
-                color = Color.White.copy(alpha = 0.85f),
+                text = audioTitle,
+                color = Color.White.copy(alpha = 0.88f),
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -1329,12 +1471,22 @@ private fun countLabel(value: Long, fallback: String = "Like"): String = when {
 }
 
 @Composable
-private fun ShortsVideo(player: ExoPlayer, modifier: Modifier = Modifier) {
+private fun ShortsVideo(
+    player: ExoPlayer,
+    fallbackThumb: String,
+    modifier: Modifier = Modifier,
+) {
     var video by remember { mutableStateOf(VideoSize(0, 0)) }
+    var firstFrame by remember { mutableStateOf(false) }
+
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) video = videoSize
+            }
+
+            override fun onRenderedFirstFrame() {
+                firstFrame = true
             }
         }
         player.addListener(listener)
@@ -1343,15 +1495,39 @@ private fun ShortsVideo(player: ExoPlayer, modifier: Modifier = Modifier) {
         onDispose { player.removeListener(listener) }
     }
 
-    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+    BoxWithConstraints(modifier.clipToBounds(), contentAlignment = Alignment.Center) {
         val ratio = if (video.width > 0 && video.height > 0) {
-            video.width.toFloat() / video.height
+            (video.width * video.pixelWidthHeightRatio) / video.height
         } else {
             9f / 16f
         }
         val containerRatio = if (maxHeight.value > 0f) maxWidth / maxHeight else ratio
-        val videoWidth = if (ratio >= containerRatio) maxWidth else maxHeight * ratio
-        val videoHeight = if (ratio >= containerRatio) maxWidth / ratio else maxHeight
+        val isVerticalOrSquare = ratio <= 1.05f
+
+        if (!isVerticalOrSquare) {
+            AsyncImage(
+                model = fallbackThumb,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(36.dp)
+                    .graphicsLayer { alpha = 0.45f },
+            )
+        }
+
+        // Vertical/Square Shorts use COVER scaling (edge-to-edge full screen); rare 16:9 Shorts fit full width
+        val videoWidth = if (isVerticalOrSquare) {
+            if (ratio <= containerRatio) maxWidth else maxHeight * ratio
+        } else {
+            if (ratio >= containerRatio) maxWidth else maxHeight * ratio
+        }
+        val videoHeight = if (isVerticalOrSquare) {
+            if (ratio <= containerRatio) maxWidth / ratio else maxHeight
+        } else {
+            if (ratio >= containerRatio) maxWidth / ratio else maxHeight
+        }
+
         AndroidView(
             factory = { context ->
                 TextureView(context).apply {
@@ -1362,6 +1538,15 @@ private fun ShortsVideo(player: ExoPlayer, modifier: Modifier = Modifier) {
             update = { },
             onRelease = { view -> runCatching { player.clearVideoTextureView(view) } },
         )
+
+        if (!firstFrame) {
+            AsyncImage(
+                model = fallbackThumb,
+                contentDescription = null,
+                contentScale = if (isVerticalOrSquare) ContentScale.Crop else ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     }
 }
 
@@ -1514,17 +1699,17 @@ private fun createStreamSource(context: Context, stream: Stream, mediaId: String
 private fun shortsSource(context: Context, info: StreamInfo, mediaId: String): MediaSource? {
     val picked = StreamSelection.pickShorts(info)
 
-    val muxed = picked.muxed
-    if (muxed != null && !muxed.content.isNullOrBlank()) {
-        return createStreamSource(context, muxed, mediaId)
-    }
-
     val video = picked.video
     val audio = picked.audio
     if (video != null && audio != null && !video.content.isNullOrBlank() && !audio.content.isNullOrBlank()) {
         val videoSource = createStreamSource(context, video, mediaId)
         val audioSource = createStreamSource(context, audio, mediaId)
         return MergingMediaSource(videoSource, audioSource)
+    }
+
+    val muxed = picked.muxed
+    if (muxed != null && !muxed.content.isNullOrBlank()) {
+        return createStreamSource(context, muxed, mediaId)
     }
 
     val fallback = info.videoStreams.firstOrNull { it.isUrl }
