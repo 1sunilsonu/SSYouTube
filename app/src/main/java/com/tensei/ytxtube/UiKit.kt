@@ -1,9 +1,12 @@
 package com.tensei.ytxtube
 
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -38,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -56,6 +60,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -75,7 +80,13 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 class LobedShape(private val lobes: Int, private val depth: Float) : Shape {
+    private var cachedSize: Size = Size.Unspecified
+    private var cachedOutline: Outline? = null
+
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        if (size == cachedSize) {
+            cachedOutline?.let { return it }
+        }
         val path = Path()
         val cx = size.width / 2f
         val cy = size.height / 2f
@@ -88,7 +99,10 @@ class LobedShape(private val lobes: Int, private val depth: Float) : Shape {
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
         path.close()
-        return Outline.Generic(path)
+        return Outline.Generic(path).also {
+            cachedSize = size
+            cachedOutline = it
+        }
     }
 }
 
@@ -200,12 +214,24 @@ fun Modifier.overlayTouchBlock(): Modifier = composed {
     )
 }
 
-/** Fires stream extraction & media socket warm-up the instant a finger touches down (ACTION_DOWN). */
+/** Fires stream extraction & media socket warm-up only on genuine press, ignoring scroll swipes. */
 fun Modifier.prefetchOnPress(videoId: String): Modifier = pointerInput(videoId) {
     awaitEachGesture {
-        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        StreamCache.prefetch(videoId, fromUserTap = true)
-        Net.prewarmMediaConnection()
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val aborted = withTimeoutOrNull(80L) {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id }
+                if (change == null || !change.pressed || (change.position - down.position).getDistance() > 18f) {
+                    return@withTimeoutOrNull true
+                }
+            }
+            false
+        }
+        if (aborted == null) {
+            StreamCache.prefetch(videoId, fromUserTap = true)
+            Net.prewarmMediaConnection()
+        }
     }
 }
 
@@ -233,6 +259,7 @@ fun Thumbnail(url: String?, modifier: Modifier = Modifier, radius: Int = 22, vid
                 .precision(Precision.INEXACT)
                 .crossfade(false)
                 .allowHardware(true)
+                .allowRgb565(true)
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .diskCachePolicy(CachePolicy.ENABLED)
                 .build()
@@ -327,40 +354,72 @@ fun ChannelAvatar(
                 .precision(Precision.INEXACT)
                 .crossfade(false)
                 .allowHardware(true)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
                 .build()
         }
     }
+    var imageLoaded by remember(model) { mutableStateOf(false) }
     val outer = if (ringSlot) (size + 4).dp else size.dp
     Box(modifier = Modifier.size(outer), contentAlignment = Alignment.Center) {
         if (selected) {
             Box(Modifier.fillMaxSize().border(2.dp, Color.White, CircleShape))
         }
         Box(
-            modifier = Modifier.size(size.dp).clip(if (url != null) CircleShape else CookieShape).background(c.tertiaryContainer),
+            modifier = Modifier
+                .size(size.dp)
+                .clip(if (url != null) CircleShape else CookieShape)
+                .background(c.tertiaryContainer),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                name.trim().trimStart('@').take(1).uppercase(),
-                color = c.onTertiaryContainer,
-                fontWeight = FontWeight.Black,
-                fontSize = (size * 0.4f).sp,
-            )
+            if (!imageLoaded) {
+                Text(
+                    name.trim().trimStart('@').take(1).uppercase(),
+                    color = c.onTertiaryContainer,
+                    fontWeight = FontWeight.Black,
+                    fontSize = (size * 0.4f).sp,
+                )
+            }
             if (request != null) {
-                AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(size.dp))
+                AsyncImage(
+                    model = request,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    onSuccess = { imageLoaded = true },
+                    modifier = Modifier.size(size.dp),
+                )
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val c = MaterialTheme.colorScheme
     val menu = LocalVideoMenu.current
+    val view = LocalView.current
+    val tv = TvMode.isTv
+    val meta = remember(video.channel, video.views, video.uploaded, video.isLive) {
+        metaLine(video.channel, video.views, video.uploaded, video.isLive)
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .then(if (tv) Modifier.tvFocusRing() else Modifier)
             .prefetchOnPress(video.id)
-            .pressable(pressedScale = 0.985f, onLongClick = { menu(video) }, onClick = onClick)
+            .combinedClickable(
+                interactionSource = null,
+                indication = null,
+                onLongClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    menu(video)
+                },
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onClick()
+                },
+            )
             .padding(bottom = 18.dp),
     ) {
         Box(
@@ -385,7 +444,16 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
             verticalAlignment = Alignment.Top,
         ) {
             val openChannel = LocalChannelOpener.current
-            Box(Modifier.pressable(enabled = video.channelUrl != null) { video.channelUrl?.let(openChannel) }) {
+            Box(
+                modifier = if (video.channelUrl != null) {
+                    Modifier.clickable(interactionSource = null, indication = null) {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        video.channelUrl?.let(openChannel)
+                    }
+                } else {
+                    Modifier
+                }
+            ) {
                 ChannelAvatar(video.feedAvatar(), video.channel, size = 36)
             }
             Spacer(Modifier.width(11.dp))
@@ -400,7 +468,7 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    metaLine(video.channel, video.views, video.uploaded, video.isLive),
+                    meta,
                     color = c.onSurfaceVariant,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
@@ -411,7 +479,10 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
             Box(
                 modifier = Modifier
                     .size(38.dp)
-                    .pressable(onClick = { menu(video) }),
+                    .clickable(interactionSource = null, indication = null) {
+                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        menu(video)
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -425,15 +496,30 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VideoRow(video: VideoItem, onClick: () -> Unit, trailing: (@Composable () -> Unit)? = null) {
     val c = MaterialTheme.colorScheme
     val menu = LocalVideoMenu.current
+    val view = LocalView.current
+    val tv = TvMode.isTv
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (tv) Modifier.tvFocusRing() else Modifier)
             .prefetchOnPress(video.id)
-            .pressable(pressedScale = 0.97f, onLongClick = { menu(video) }, onClick = onClick)
+            .combinedClickable(
+                interactionSource = null,
+                indication = null,
+                onLongClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    menu(video)
+                },
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onClick()
+                },
+            )
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
