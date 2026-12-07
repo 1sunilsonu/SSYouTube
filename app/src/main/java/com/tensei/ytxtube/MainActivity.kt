@@ -68,13 +68,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
@@ -262,7 +260,6 @@ class MainActivity : ComponentActivity() {
 
 enum class Tab(val defaultLabel: String, val icon: ImageVector, val selectedIcon: ImageVector) {
     Home("Home", Icons.Outlined.Home, Icons.Rounded.Home),
-    Music("Music", Icons.Outlined.MusicNote, Icons.Rounded.MusicNote),
     Shorts("Shorts", Icons.Outlined.PlayCircle, Icons.Rounded.PlayCircle),
     Library("Library", Icons.Outlined.VideoLibrary, Icons.Rounded.VideoLibrary),
     Downloads("Saved", Icons.Outlined.Download, Icons.Rounded.Download);
@@ -270,7 +267,6 @@ enum class Tab(val defaultLabel: String, val icon: ImageVector, val selectedIcon
     val label: String
         get() = when (this) {
             Home -> I18n.t("tab_home", defaultLabel)
-            Music -> I18n.t("tab_music", defaultLabel)
             Shorts -> I18n.t("tab_shorts", defaultLabel)
             Library -> I18n.t("tab_library", defaultLabel)
             Downloads -> I18n.t("tab_downloads", defaultLabel)
@@ -639,13 +635,6 @@ fun YtxTubeApp() {
                             onSignIn = { signingIn = true }, onAccount = { openSettings = true },
                             scrollToTop = scrollToTop[Tab.Home] ?: 0,
                         )
-                        Tab.Music -> MusicScreen(
-                            lib, contentPadding, onOpen = player::openMusic, onSearch = { openSearch = true },
-                            onAccount = { openSettings = true },
-                            onPlayNext = player::playNextMusic,
-                            onOpenQueue = { items, index -> player.openMusicQueue(items, index) },
-                            scrollToTop = scrollToTop[Tab.Music] ?: 0,
-                        )
                         Tab.Shorts -> ShortsScreen(
                             onBack = { tab = Tab.Home },
                             onSignIn = { signingIn = true },
@@ -676,7 +665,7 @@ fun YtxTubeApp() {
                             onOpen = player::open,
                             onOpenMusic = player::openMusic,
                             onBrowse = { tab = Tab.Home },
-                            onBrowseMusic = { tab = Tab.Music },
+                            onBrowseMusic = { tab = Tab.Home },
                             onSearch = { openSearch = true },
                             onAccount = { openSettings = true },
                             scrollToTop = scrollToTop[Tab.Downloads] ?: 0,
@@ -881,7 +870,7 @@ fun YtxTubeApp() {
                     .fillMaxWidth(),
             ) {
                 LiquidBottomBar(
-                    selectedTabIndex = { Tab.entries.indexOf(tab) },
+                    selectedTabIndex = { Tab.entries.indexOf(tab).coerceAtLeast(0) },
                     onTabSelected = { index -> Tab.entries.getOrNull(index)?.let(selectTab) },
                     backdrop = pageBackdrop,
                     isDarkSurface = tab == Tab.Shorts,
