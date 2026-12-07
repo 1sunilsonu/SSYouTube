@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,8 +50,10 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -98,64 +101,105 @@ private fun View.navHaptic(
     if (!done) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
 }
 
-/** GPU-cached 3D Water Droplet convex lens dome with wet specular reflection and caustic rim. */
-private fun Modifier.waterDropletDome(isLightTheme: Boolean): Modifier = drawWithCache {
+/**
+ * GPU-cached 3D Convex Water Droplet Lens:
+ * - Crystal-clear center so underlying bar/icons show through
+ * - Dark-silver refractive optical rim around the edge
+ * - Sharp top-left curved white specular crescent + bottom caustic light arc
+ */
+private fun Modifier.waterDropletSphere(isLightTheme: Boolean): Modifier = drawWithCache {
     val radius = size.height / 2f
     val corner = CornerRadius(radius, radius)
     val minDim = size.minDimension.coerceAtLeast(1f)
 
-    val domeBody = if (isLightTheme) {
-        Brush.verticalGradient(
-            0.0f to Color.White.copy(alpha = 0.96f),
-            0.42f to Color(0xFFF3F7FF).copy(alpha = 0.78f),
-            0.82f to Color(0xFFDCE5F5).copy(alpha = 0.62f),
-            1.0f to Color.White.copy(alpha = 0.88f),
-        )
-    } else {
-        Brush.verticalGradient(
-            0.0f to Color.White.copy(alpha = 0.32f),
-            0.38f to Color.White.copy(alpha = 0.12f),
-            0.80f to Color(0xFF0A0D14).copy(alpha = 0.36f),
-            1.0f to Color.White.copy(alpha = 0.22f),
-        )
-    }
+    // 1. Clear convex water body with subtle refractive edge darkening
+    val clearWaterBody = Brush.radialGradient(
+        0.00f to Color.White.copy(alpha = if (isLightTheme) 0.22f else 0.10f),
+        0.58f to Color.White.copy(alpha = if (isLightTheme) 0.14f else 0.06f),
+        0.84f to Color(0xFF5A6B82).copy(alpha = if (isLightTheme) 0.24f else 0.34f),
+        1.00f to Color(0xFF2B3545).copy(alpha = if (isLightTheme) 0.44f else 0.58f),
+        center = Offset(size.width * 0.50f, size.height * 0.48f),
+        radius = (size.maxDimension * 0.54f).coerceAtLeast(1f),
+    )
 
-    val topLeftSpecular = Brush.radialGradient(
+    // 2. Soft top-left wet light bloom
+    val topLeftGlow = Brush.radialGradient(
         colors = listOf(
-            Color.White.copy(alpha = if (isLightTheme) 0.98f else 0.68f),
-            Color.White.copy(alpha = if (isLightTheme) 0.35f else 0.14f),
+            Color.White.copy(alpha = if (isLightTheme) 0.85f else 0.55f),
+            Color.White.copy(alpha = if (isLightTheme) 0.22f else 0.10f),
             Color.Transparent,
         ),
         center = Offset(size.width * 0.30f, size.height * 0.24f),
-        radius = minDim * 0.56f,
+        radius = minDim * 0.50f,
     )
 
-    val bottomCaustic = Brush.radialGradient(
+    // 3. Bottom caustic light bounce
+    val bottomCausticGlow = Brush.radialGradient(
         colors = listOf(
-            Color.White.copy(alpha = if (isLightTheme) 0.75f else 0.30f),
+            Color.White.copy(alpha = if (isLightTheme) 0.72f else 0.38f),
+            Color(0xFFB8D8FF).copy(alpha = if (isLightTheme) 0.24f else 0.12f),
             Color.Transparent,
         ),
-        center = Offset(size.width * 0.68f, size.height * 0.84f),
-        radius = minDim * 0.46f,
+        center = Offset(size.width * 0.54f, size.height * 0.84f),
+        radius = minDim * 0.44f,
     )
 
-    val rimStroke = Brush.linearGradient(
+    // 4. Outer glass meniscus border
+    val outerRimBrush = Brush.verticalGradient(
+        0.0f to Color.White.copy(alpha = if (isLightTheme) 0.98f else 0.76f),
+        0.48f to Color(0xFF6B7B92).copy(alpha = if (isLightTheme) 0.46f else 0.32f),
+        1.0f to Color.White.copy(alpha = if (isLightTheme) 0.92f else 0.62f),
+    )
+
+    // 5. Curved specular crescent highlight (top-left) & caustic arc (bottom)
+    val topCrescentBrush = Brush.linearGradient(
         colors = listOf(
-            Color.White.copy(alpha = if (isLightTheme) 1.0f else 0.72f),
-            Color.White.copy(alpha = if (isLightTheme) 0.28f else 0.12f),
-            Color(0xFF9EC5FF).copy(alpha = if (isLightTheme) 0.45f else 0.24f),
-            Color.White.copy(alpha = if (isLightTheme) 0.90f else 0.52f),
+            Color.White.copy(alpha = if (isLightTheme) 0.98f else 0.82f),
+            Color.White.copy(alpha = 0.0f),
         ),
-        start = Offset.Zero,
-        end = Offset(size.width, size.height),
+        start = Offset(size.width * 0.16f, size.height * 0.14f),
+        end = Offset(size.width * 0.72f, size.height * 0.52f),
+    )
+    val bottomCrescentBrush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.0f),
+            Color.White.copy(alpha = if (isLightTheme) 0.90f else 0.58f),
+            Color.White.copy(alpha = 0.0f),
+        ),
+        start = Offset(size.width * 0.22f, size.height * 0.86f),
+        end = Offset(size.width * 0.78f, size.height * 0.86f),
     )
 
-    val strokePx = 1.4.dp.toPx()
+    val outerStrokePx = 1.4.dp.toPx()
+    val crescentStrokePx = 2.1.dp.toPx()
+    val insetPx = 3.2.dp.toPx()
+
     onDrawBehind {
-        drawRoundRect(brush = domeBody, cornerRadius = corner)
-        drawRoundRect(brush = topLeftSpecular, cornerRadius = corner)
-        drawRoundRect(brush = bottomCaustic, cornerRadius = corner)
-        drawRoundRect(brush = rimStroke, cornerRadius = corner, style = Stroke(width = strokePx))
+        drawRoundRect(brush = clearWaterBody, cornerRadius = corner)
+        drawRoundRect(brush = topLeftGlow, cornerRadius = corner)
+        drawRoundRect(brush = bottomCausticGlow, cornerRadius = corner)
+        drawRoundRect(brush = outerRimBrush, cornerRadius = corner, style = Stroke(width = outerStrokePx))
+
+        val arcW = (size.width - insetPx * 2f).coerceAtLeast(4f)
+        val arcH = (size.height - insetPx * 2f).coerceAtLeast(4f)
+        drawArc(
+            brush = topCrescentBrush,
+            startAngle = 195f,
+            sweepAngle = 105f,
+            useCenter = false,
+            topLeft = Offset(insetPx, insetPx),
+            size = Size(arcW, arcH),
+            style = Stroke(width = crescentStrokePx, cap = StrokeCap.Round),
+        )
+        drawArc(
+            brush = bottomCrescentBrush,
+            startAngle = 38f,
+            sweepAngle = 104f,
+            useCenter = false,
+            topLeft = Offset(insetPx, insetPx),
+            size = Size(arcW, arcH),
+            style = Stroke(width = crescentStrokePx * 0.85f, cap = StrokeCap.Round),
+        )
     }
 }
 
@@ -190,7 +234,7 @@ fun RowScope.LiquidBottomTab(
             .fillMaxHeight()
             .weight(1f)
             .graphicsLayer {
-                val lensMagnify = if (selected) 1.06f else 1f
+                val lensMagnify = if (selected) 1.07f else 1f
                 val s = scale() * lensMagnify
                 scaleX = s
                 scaleY = s
@@ -215,24 +259,25 @@ fun LiquidBottomTabs(
     val isAmoled = ThemeSettings.mode == "amoled"
     val glassSupported = GlassQuality.effectsSupported
     val solidContainer = if (isAmoled) Color.Black else MaterialTheme.colorScheme.surfaceContainer
+    // Smoked translucent glass track (like Design #3) so the clear 3D water droplet pops vividly
     val containerColor = when {
         !glassSupported -> solidContainer
         isAmoled -> Color(0xFF0A0A0C).copy(alpha = 0.72f)
-        isLightTheme -> Color(0xFFF2F5FA).copy(alpha = 0.74f)
-        else -> Color(0xFF14161B).copy(alpha = 0.62f)
+        isLightTheme -> Color(0xFF3A4250).copy(alpha = 0.24f)
+        else -> Color(0xFF14171F).copy(alpha = 0.62f)
     }
 
+    // Outer container is 68.dp tall while glass bar is 60.dp tall -> 68.dp droplet bulges 4.dp above & below!
     BoxWithConstraints(
-        modifier,
+        modifier.height(68.dp),
         contentAlignment = Alignment.CenterStart
     ) {
         val density = LocalDensity.current
         val horizontalPadPx = with(density) { 8f.dp.toPx() }
         val tabWidthPx = (constraints.maxWidth.toFloat() - horizontalPadPx) / tabsCount
-        val tabWidthDp = with(density) { tabWidthPx.toDp() }
-        val dropletWidthDp = (tabWidthDp - 4.dp).coerceIn(56.dp, 66.dp)
-        val dropletWidthPx = with(density) { dropletWidthDp.toPx() }
-        val dropletCenterOffsetPx = (tabWidthPx - dropletWidthPx) / 2f
+        val dropletSizeDp = 68.dp
+        val dropletSizePx = with(density) { dropletSizeDp.toPx() }
+        val dropletCenterOffsetPx = (tabWidthPx - dropletSizePx) / 2f
 
         val offsetAnimation = remember { Animatable(0f) }
         val panelOffset by remember(density) {
@@ -260,7 +305,7 @@ fun LiquidBottomTabs(
                 valueRange = 0f..(tabsCount - 1).toFloat(),
                 visibilityThreshold = 0.001f,
                 initialScale = 1f,
-                pressedScale = 1.24f,
+                pressedScale = 1.18f,
                 onDragStarted = {
                     view.navHaptic(vibrator, 14L, 150)
                 },
@@ -326,13 +371,13 @@ fun LiquidBottomTabs(
         val trackRimBrush = remember(isLightTheme) {
             Brush.verticalGradient(
                 listOf(
-                    Color.White.copy(alpha = if (isLightTheme) 0.95f else 0.36f),
-                    Color.White.copy(alpha = if (isLightTheme) 0.32f else 0.08f),
+                    Color.White.copy(alpha = if (isLightTheme) 0.88f else 0.36f),
+                    Color.White.copy(alpha = if (isLightTheme) 0.28f else 0.10f),
                 )
             )
         }
 
-        // Outer translucent glass track
+        // Smoked translucent glass capsule track (60.dp)
         Box(
             Modifier
                 .graphicsLayer {
@@ -346,16 +391,16 @@ fun LiquidBottomTabs(
                     if (glassSupported) {
                         Modifier
                             .shadow(
-                                elevation = if (isLightTheme) 6.dp else 10.dp,
+                                elevation = 8.dp,
                                 shape = Capsule(),
-                                ambientColor = Color.Black.copy(alpha = 0.26f),
-                                spotColor = Color.Black.copy(alpha = 0.26f),
+                                ambientColor = Color.Black.copy(alpha = 0.28f),
+                                spotColor = Color.Black.copy(alpha = 0.28f),
                             )
                             .drawBackdrop(
                                 backdrop = backdrop,
                                 shape = { Capsule() },
                                 effects = {
-                                    blur(6.5f.dp.toPx())
+                                    blur(7.5f.dp.toPx())
                                     lens(11f.dp.toPx(), 14f.dp.toPx())
                                 },
                                 onDrawSurface = { drawRect(containerColor) }
@@ -373,11 +418,11 @@ fun LiquidBottomTabs(
                     }
                 )
                 .then(interactiveHighlight.modifier)
-                .height(62f.dp)
+                .height(60f.dp)
                 .fillMaxWidth()
         )
 
-        // Convex 3D Water Droplet Lens Bubble
+        // Bulging 3D Circular Water Droplet Sphere (68.dp diameter -> extends 4.dp above & below track)
         val isDropletAnimating = dampedDragAnimation.pressProgress > 0.01f ||
             abs(dampedDragAnimation.value - dampedDragAnimation.targetValue) > 0.02f
         Box(
@@ -396,15 +441,15 @@ fun LiquidBottomTabs(
                 .then(
                     if (glassSupported && isDropletAnimating) {
                         Modifier
-                            .shadow(if (isLightTheme) 6.dp else 8.dp, Capsule())
+                            .shadow(8.dp, CircleShape)
                             .drawBackdrop(
                                 backdrop = backdrop,
-                                shape = { Capsule() },
+                                shape = { CircleShape },
                                 effects = {
-                                    val progress = dampedDragAnimation.pressProgress.coerceAtLeast(0.45f)
+                                    val progress = dampedDragAnimation.pressProgress.coerceAtLeast(0.55f)
                                     lens(
-                                        12f.dp.toPx() * progress,
-                                        18f.dp.toPx() * progress,
+                                        14f.dp.toPx() * progress,
+                                        20f.dp.toPx() * progress,
                                         chromaticAberration = true
                                     )
                                 },
@@ -412,37 +457,33 @@ fun LiquidBottomTabs(
                                     Highlight.Default.copy(alpha = if (isLightTheme) 0.92f else 0.56f)
                                 },
                                 shadow = {
-                                    Shadow(alpha = if (isLightTheme) 0.16f else 0.30f)
+                                    Shadow(alpha = if (isLightTheme) 0.18f else 0.32f)
                                 },
                                 innerShadow = {
                                     InnerShadow(radius = 6f.dp, alpha = 0.65f)
                                 },
                                 onDrawSurface = {
-                                    drawRect(
-                                        if (isLightTheme) Color.White.copy(alpha = 0.28f)
-                                        else Color.White.copy(alpha = 0.08f)
-                                    )
+                                    drawRect(Color.White.copy(alpha = 0.06f))
                                 }
                             )
-                            .waterDropletDome(isLightTheme)
+                            .waterDropletSphere(isLightTheme)
                     } else if (glassSupported) {
                         Modifier
                             .shadow(
-                                elevation = if (isLightTheme) 5.dp else 6.dp,
-                                shape = Capsule(),
-                                ambientColor = Color.Black.copy(alpha = 0.22f),
-                                spotColor = Color.Black.copy(alpha = 0.22f),
+                                elevation = 7.dp,
+                                shape = CircleShape,
+                                ambientColor = Color.Black.copy(alpha = 0.30f),
+                                spotColor = Color.Black.copy(alpha = 0.30f),
                             )
-                            .clip(Capsule())
-                            .waterDropletDome(isLightTheme)
+                            .clip(CircleShape)
+                            .waterDropletSphere(isLightTheme)
                     } else {
                         Modifier
-                            .clip(Capsule())
+                            .clip(CircleShape)
                             .background(if (isLightTheme) Color.White else MaterialTheme.colorScheme.surfaceContainerHighest)
                     }
                 )
-                .height(56f.dp)
-                .width(dropletWidthDp)
+                .size(dropletSizeDp)
         )
 
         CompositionLocalProvider(
@@ -457,7 +498,7 @@ fun LiquidBottomTabs(
                     }
                     .then(interactiveHighlight.gestureModifier)
                     .then(dampedDragAnimation.modifier)
-                    .height(62f.dp)
+                    .height(60f.dp)
                     .fillMaxWidth()
                     .padding(4f.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -499,7 +540,7 @@ fun RowScope.LiquidNavTab(
     val selectedRed = if (isLightTheme) Color(0xFFE52D27) else Color(0xFFFF2B2B)
     val contentColor = when {
         selected -> selectedRed
-        isLightTheme -> Color(0xFF1A1D24).copy(alpha = 0.78f)
+        isLightTheme -> Color(0xFF141820).copy(alpha = 0.88f)
         else -> Color.White.copy(alpha = 0.92f)
     }
     val active = tab == Tab.Downloads && Downloads.busy
@@ -532,7 +573,7 @@ fun RowScope.LiquidNavTab(
                 color = contentColor,
                 fontSize = 10.5.sp,
                 letterSpacing = 0.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
             ),
             maxLines = 1,
@@ -553,7 +594,7 @@ fun LiquidGlassSliderTabs(
     onSelect: (Int) -> Unit,
     backdrop: Backdrop?,
     modifier: Modifier = Modifier,
-    height: Dp = 40.dp,
+    height: Dp = 38.dp,
     fontSize: TextUnit = 12.5.sp,
     accentSelectedText: Boolean = false,
 ) {
@@ -564,45 +605,48 @@ fun LiquidGlassSliderTabs(
     val isAmoled = ThemeSettings.mode == "amoled"
     val glassSupported = backdrop != null && GlassQuality.effectsSupported
 
+    // Pastel cyan-to-rose frosted glass track matching Design #3 top filter bar
     val trackBrush = remember(isLightTheme, isAmoled) {
         when {
             isLightTheme -> Brush.horizontalGradient(
                 listOf(
-                    Color(0xFFE4ECF7).copy(alpha = 0.85f),
-                    Color(0xFFEDF1F8).copy(alpha = 0.85f),
-                    Color(0xFFF6E9EE).copy(alpha = 0.85f),
+                    Color(0xFFCDE7F6).copy(alpha = 0.90f),
+                    Color(0xFFE3EBF6).copy(alpha = 0.90f),
+                    Color(0xFFF3D7E2).copy(alpha = 0.90f),
                 )
             )
             isAmoled -> Brush.horizontalGradient(
                 listOf(
-                    Color(0xFF0E1218).copy(alpha = 0.88f),
-                    Color(0xFF14161D).copy(alpha = 0.88f),
+                    Color(0xFF101822).copy(alpha = 0.88f),
+                    Color(0xFF1A151E).copy(alpha = 0.88f),
                 )
             )
             else -> Brush.horizontalGradient(
                 listOf(
-                    Color(0xFF18202C).copy(alpha = 0.78f),
-                    Color(0xFF1E222D).copy(alpha = 0.78f),
-                    Color(0xFF281D24).copy(alpha = 0.78f),
+                    Color(0xFF1A2838).copy(alpha = 0.84f),
+                    Color(0xFF222735).copy(alpha = 0.84f),
+                    Color(0xFF32202B).copy(alpha = 0.84f),
                 )
             )
         }
     }
     val trackBorder = when {
-        isLightTheme -> Color.White.copy(alpha = 0.94f)
-        isAmoled -> Color.White.copy(alpha = 0.20f)
-        else -> Color.White.copy(alpha = 0.18f)
+        isLightTheme -> Color.White.copy(alpha = 0.96f)
+        isAmoled -> Color.White.copy(alpha = 0.22f)
+        else -> Color.White.copy(alpha = 0.20f)
     }
 
+    val dropletHeight = height + 8.dp
+    // Outer container is 8.dp taller than track so the 3D water droplet bulges 4.dp above & below!
     BoxWithConstraints(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().height(dropletHeight),
         contentAlignment = Alignment.CenterStart,
     ) {
         val density = LocalDensity.current
         val padPx = with(density) { 6.dp.toPx() }
         val tabWidthPx = ((constraints.maxWidth.toFloat() - padPx).coerceAtLeast(1f)) / tabsCount
-        val tabWidthDp = with(density) { tabWidthPx.toDp() }
-        val dropletWidthDp = (tabWidthDp - 2.dp).coerceIn(48.dp, 68.dp)
+        val dropletHeightPx = with(density) { dropletHeight.toPx() }
+        val dropletWidthDp = with(density) { maxOf(dropletHeightPx, tabWidthPx * 0.94f).toDp() }
         val dropletWidthPx = with(density) { dropletWidthDp.toPx() }
         val dropletCenterOffsetPx = (tabWidthPx - dropletWidthPx) / 2f
 
@@ -631,7 +675,7 @@ fun LiquidGlassSliderTabs(
                 valueRange = 0f..(tabsCount - 1).toFloat(),
                 visibilityThreshold = 0.001f,
                 initialScale = 1f,
-                pressedScale = 1.14f,
+                pressedScale = 1.12f,
                 onDragStarted = {
                     view.navHaptic(vibrator, 10L, 110)
                 },
@@ -688,10 +732,16 @@ fun LiquidGlassSliderTabs(
             )
         }
 
-        // Frosted tinted glass track
+        // Frosted pastel glass track
         Box(
             Modifier
                 .graphicsLayer { translationX = panelOffset }
+                .shadow(
+                    elevation = if (isLightTheme) 5.dp else 4.dp,
+                    shape = Capsule(),
+                    ambientColor = Color.Black.copy(alpha = 0.16f),
+                    spotColor = Color.Black.copy(alpha = 0.16f),
+                )
                 .then(
                     if (glassSupported && backdrop != null) {
                         Modifier
@@ -717,8 +767,7 @@ fun LiquidGlassSliderTabs(
                 .fillMaxWidth()
         )
 
-        // Convex 3D Water Droplet Bubble on Top Filter Tabs
-        val pillHeight = (height - 4.dp).coerceAtLeast(26.dp)
+        // Bulging 3D Water Droplet Bubble on Top Filter Tabs (extends 4.dp above & below track)
         val isDropletAnimating = dampedDragAnimation.pressProgress > 0.01f ||
             abs(dampedDragAnimation.value - dampedDragAnimation.targetValue) > 0.02f
         Box(
@@ -737,15 +786,15 @@ fun LiquidGlassSliderTabs(
                 .then(
                     if (glassSupported && backdrop != null && isDropletAnimating) {
                         Modifier
-                            .shadow(if (isLightTheme) 5.dp else 4.dp, Capsule())
+                            .shadow(6.dp, CircleShape)
                             .drawBackdrop(
                                 backdrop = backdrop,
-                                shape = { Capsule() },
+                                shape = { CircleShape },
                                 effects = {
-                                    val progress = dampedDragAnimation.pressProgress.coerceAtLeast(0.45f)
+                                    val progress = dampedDragAnimation.pressProgress.coerceAtLeast(0.50f)
                                     lens(
-                                        9f.dp.toPx() * progress,
-                                        14f.dp.toPx() * progress,
+                                        10f.dp.toPx() * progress,
+                                        16f.dp.toPx() * progress,
                                         chromaticAberration = true
                                     )
                                 },
@@ -753,29 +802,26 @@ fun LiquidGlassSliderTabs(
                                     Highlight.Default.copy(alpha = if (isLightTheme) 0.90f else 0.50f)
                                 },
                                 shadow = {
-                                    Shadow(alpha = if (isLightTheme) 0.14f else 0.28f)
+                                    Shadow(alpha = if (isLightTheme) 0.16f else 0.28f)
                                 },
                                 onDrawSurface = {
-                                    drawRect(
-                                        if (isLightTheme) Color.White.copy(alpha = 0.26f)
-                                        else Color.White.copy(alpha = 0.08f)
-                                    )
+                                    drawRect(Color.White.copy(alpha = 0.06f))
                                 }
                             )
-                            .waterDropletDome(isLightTheme)
+                            .waterDropletSphere(isLightTheme)
                     } else {
                         Modifier
                             .shadow(
-                                elevation = if (isLightTheme) 4.dp else 3.dp,
-                                shape = Capsule(),
-                                ambientColor = Color.Black.copy(alpha = 0.20f),
-                                spotColor = Color.Black.copy(alpha = 0.20f),
+                                elevation = 6.dp,
+                                shape = CircleShape,
+                                ambientColor = Color.Black.copy(alpha = 0.24f),
+                                spotColor = Color.Black.copy(alpha = 0.24f),
                             )
-                            .clip(Capsule())
-                            .waterDropletDome(isLightTheme)
+                            .clip(CircleShape)
+                            .waterDropletSphere(isLightTheme)
                     }
                 )
-                .height(pillHeight)
+                .height(dropletHeight)
                 .width(dropletWidthDp)
         )
 
@@ -796,8 +842,8 @@ fun LiquidGlassSliderTabs(
                     isSelected && accentSelectedText -> if (isLightTheme) Color(0xFFE52D27) else Color(0xFFFF3B3B)
                     isSelected && isLightTheme -> Color(0xFF0E1015)
                     isSelected -> Color.White
-                    isLightTheme -> Color(0xFF1E222B).copy(alpha = 0.76f)
-                    else -> Color.White.copy(alpha = 0.76f)
+                    isLightTheme -> Color(0xFF1A1F28).copy(alpha = 0.82f)
+                    else -> Color.White.copy(alpha = 0.80f)
                 }
                 Box(
                     modifier = Modifier
@@ -814,7 +860,7 @@ fun LiquidGlassSliderTabs(
                             }
                         )
                         .graphicsLayer {
-                            val s = if (isSelected) 1.05f else 1f
+                            val s = if (isSelected) 1.06f else 1f
                             scaleX = s
                             scaleY = s
                         }
