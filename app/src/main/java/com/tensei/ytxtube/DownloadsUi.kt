@@ -1,5 +1,6 @@
 package com.tensei.ytxtube
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,14 +42,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,8 +59,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import java.util.Locale
 
 private data class Mp3QualityOption(
@@ -76,13 +77,14 @@ private val mp3QualityOptions = listOf(
 @Composable
 fun DownloadQualitySheet(video: VideoItem, onDownloadStarted: ((String) -> Unit)? = null, onDismiss: () -> Unit) {
     val c = MaterialTheme.colorScheme
+    val view = LocalView.current
     val isLight = !isSystemInDarkTheme() && ThemeSettings.mode != "dark" && ThemeSettings.mode != "amoled"
     val isAmoled = ThemeSettings.mode == "amoled"
-    var activeTab by remember(video.id) { mutableStateOf(0) } // 0 = Video, 1 = MP3 Audio
+    var activeTab by remember(video.id) { mutableIntStateOf(0) } // 0 = Video, 1 = MP3 Audio
     var options by remember(video.id) { mutableStateOf<List<DownloadOption>?>(null) }
     var error by remember(video.id) { mutableStateOf<String?>(null) }
     var selectedVideoHeight by remember(video.id) { mutableStateOf<Int?>(null) }
-    var selectedMp3Kbps by remember(video.id) { mutableStateOf(320) }
+    var selectedMp3Kbps by remember(video.id) { mutableIntStateOf(320) }
 
     LaunchedEffect(video.id) {
         runCatching { Downloads.options(video.id) }
@@ -140,33 +142,16 @@ fun DownloadQualitySheet(video: VideoItem, onDownloadStarted: ((String) -> Unit)
             }
             Spacer(Modifier.height(14.dp))
 
-            val tabBackdrop = rememberLayerBackdrop()
-            Box(Modifier.fillMaxWidth()) {
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .clip(CircleShape)
-                        .layerBackdrop(tabBackdrop)
-                        .background(
-                            Brush.horizontalGradient(
-                                if (isLight) {
-                                    listOf(Color(0xFFE7ECF5).copy(alpha = 0.85f), Color(0xFFF6F8FC).copy(alpha = 0.85f))
-                                } else {
-                                    listOf(c.primary.copy(alpha = 0.14f), Color(0xFF1A1E28).copy(alpha = 0.80f))
-                                }
-                            )
-                        )
-                )
-                LiquidGlassSliderTabs(
-                    options = listOf("Video (MP4/WebM)", "MP3 Audio"),
-                    selectedIndex = activeTab,
-                    onSelect = { activeTab = it },
-                    backdrop = tabBackdrop,
-                    height = 42.dp,
-                    fontSize = 13.sp,
-                    accentSelectedText = true,
-                )
-            }
+            // Uses GPU-cached 3D Water Droplet slider without nested backdrop capture lag
+            LiquidGlassSliderTabs(
+                options = listOf("Video (MP4/WebM)", "MP3 Audio"),
+                selectedIndex = activeTab,
+                onSelect = { activeTab = it },
+                backdrop = null,
+                height = 42.dp,
+                fontSize = 13.sp,
+                accentSelectedText = true,
+            )
 
             Spacer(Modifier.height(14.dp))
 
@@ -191,14 +176,16 @@ fun DownloadQualitySheet(video: VideoItem, onDownloadStarted: ((String) -> Unit)
                         modifier = Modifier.padding(vertical = 14.dp),
                     )
                     else -> {
+                        val listScroll = rememberScrollState()
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 260.dp)
-                                .verticalScroll(rememberScrollState()),
+                                .verticalScroll(listScroll),
                         ) {
                             options!!.forEach { option ->
                                 QualityChoiceRow(option, selectedVideoHeight == option.height) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     selectedVideoHeight = option.height
                                 }
                             }
@@ -233,11 +220,12 @@ fun DownloadQualitySheet(video: VideoItem, onDownloadStarted: ((String) -> Unit)
                     }
                 }
             } else {
+                val mp3Scroll = rememberScrollState()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 260.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(mp3Scroll),
                 ) {
                     mp3QualityOptions.forEach { mp3 ->
                         val isSelected = selectedMp3Kbps == mp3.kbps
@@ -246,8 +234,11 @@ fun DownloadQualitySheet(video: VideoItem, onDownloadStarted: ((String) -> Unit)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .pressable(pressedScale = 0.98f) { selectedMp3Kbps = mp3.kbps }
                                 .clip(cardShape)
+                                .clickable(interactionSource = null, indication = null) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    selectedMp3Kbps = mp3.kbps
+                                }
                                 .background(
                                     when {
                                         isSelected && isLight -> c.primary.copy(alpha = 0.12f)
@@ -319,6 +310,7 @@ fun DownloadQualitySheet(video: VideoItem, onDownloadStarted: ((String) -> Unit)
         }
     }
 }
+
 @Composable
 private fun QualityChoiceRow(option: DownloadOption, selected: Boolean, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
@@ -328,8 +320,8 @@ private fun QualityChoiceRow(option: DownloadOption, selected: Boolean, onClick:
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .pressable(pressedScale = 0.98f, onClick = onClick)
             .clip(cardShape)
+            .clickable(interactionSource = null, indication = null, onClick = onClick)
             .background(
                 when {
                     selected && isLight -> c.primary.copy(alpha = 0.12f)
@@ -405,7 +397,7 @@ fun DownloadsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
+    var section by rememberSaveable { mutableIntStateOf(0) }
     val videos = tasks.filter { it.height > 0 }
     val music = tasks.filter { it.height == 0 }
     val shown = if (section == 0) videos else music
@@ -415,28 +407,20 @@ fun DownloadsScreen(
     ) { top ->
         LazyColumn(contentPadding = contentPadding.withTop(top)) {
             item(key = "sections") {
-                val sectionBackdrop = rememberLayerBackdrop()
                 val labels = listOf(
                     if (videos.isNotEmpty()) "Videos (${videos.size})" else "Videos",
-                    if (music.isNotEmpty()) "Music (${music.size})" else "Music",
+                    if (music.isNotEmpty()) "MP3 Audio (${music.size})" else "MP3 Audio",
                 )
                 Box(
                     Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
-                    Box(
-                        Modifier
-                            .matchParentSize()
-                            .clip(CircleShape)
-                            .layerBackdrop(sectionBackdrop)
-                            .background(c.surfaceContainerHigh)
-                    )
                     LiquidGlassSliderTabs(
                         options = labels,
                         selectedIndex = section,
                         onSelect = { section = it },
-                        backdrop = sectionBackdrop,
+                        backdrop = null,
                         height = 40.dp,
                         fontSize = 13.sp,
                         accentSelectedText = true,
@@ -448,16 +432,16 @@ fun DownloadsScreen(
                     Box(Modifier.fillMaxWidth().padding(top = 28.dp)) {
                         EmptyState(
                             icon = if (section == 0) Icons.Rounded.Download else Icons.Rounded.MusicNote,
-                            title = if (section == 0) "No videos downloaded yet" else "No music downloaded yet",
+                            title = if (section == 0) "No videos downloaded yet" else "No MP3 audio downloaded yet",
                             body = if (section == 0) {
                                 "Videos you download are saved here and play without a connection."
                             } else {
-                                "Songs you download from Music are saved here for offline listening."
+                                "MP3 audio files you download from any video are saved here for offline listening."
                             },
                             action = {
                                 PillButton(
-                                    if (section == 0) "Browse videos" else "Browse music",
-                                    if (section == 0) onBrowse else onBrowseMusic,
+                                    "Browse videos",
+                                    onBrowse,
                                 )
                             },
                         )
@@ -473,7 +457,7 @@ fun DownloadsScreen(
                     }
                 }
                 if (finished.isNotEmpty()) {
-                    item(key = "doneTitle") { SectionTitle(if (section == 0) "Videos" else "Music") }
+                    item(key = "doneTitle") { SectionTitle(if (section == 0) "Videos" else "MP3 Audio") }
                     items(finished, key = { "d-" + it.key }) { task ->
                         DownloadRow(
                             task,
@@ -528,7 +512,7 @@ private fun DownloadRow(task: DownloadTask, onOpen: (() -> Unit)?) {
                     if (task.height > 0) {
                         "${task.channel} · ${task.height}p${if (task.hdr) " HDR" else ""}"
                     } else {
-                        "${task.channel} · Audio"
+                        "${task.channel} · MP3 Audio"
                     },
                     color = c.onSurfaceVariant,
                     fontSize = 11.5.sp,
