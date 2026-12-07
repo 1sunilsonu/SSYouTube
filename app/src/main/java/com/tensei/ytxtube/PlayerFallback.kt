@@ -6,19 +6,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
-
-
-
-
-
-
-
-
-
 object PlayerFallback {
     private const val TAG = "PlayerFallback"
     private const val CACHE_MS = 3 * 60 * 1000L
-
 
     private class Cached(val at: Long, val answer: JSONObject)
 
@@ -34,10 +24,6 @@ object PlayerFallback {
         if (cached != null && System.currentTimeMillis() - cached.at < CACHE_MS) return cached.answer
         return fetchFallback(videoId)
     }
-
-    
-
-
 
     fun substitute(url: String, requestBody: ByteArray?, responseText: String?): String? {
         if (responseText == null || !isBlocked(responseText)) return responseText
@@ -67,8 +53,6 @@ object PlayerFallback {
     }
 
     private fun fetchFallback(videoId: String): JSONObject? {
-
-
         if (Account.signedIn) {
             runCatching { InnerTube.playerResponse(videoId) }
                 .onFailure { Log.w(TAG, "Signed-in WEB fallback failed for $videoId", it) }
@@ -80,9 +64,6 @@ object PlayerFallback {
                     return it
                 }
         }
-
-
-
 
         val clients = listOf(
             ClientConfig(
@@ -99,7 +80,7 @@ object PlayerFallback {
             ClientConfig(
                 name = "TVHTML5",
                 id = "7",
-                version = "7.20260213.00.00",
+                version = "7.20261201.00.00",
                 userAgent = "Mozilla/5.0(SMART-TV; Linux; Tizen 4.0.0.2) AppleWebkit/605.1.15 (KHTML, like Gecko) SamsungBrowser/9.2 TV Safari/605.1.15",
                 osName = "Tizen",
                 osVersion = "4.0.0.2",
@@ -110,8 +91,8 @@ object PlayerFallback {
             ClientConfig(
                 name = "WEB_EMBEDDED_PLAYER",
                 id = "56",
-                version = "1.20260213.00.00",
-                userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                version = "1.20261201.00.00",
+                userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
                 osName = "Windows",
                 osVersion = "10.0",
                 deviceMake = "",
@@ -121,10 +102,10 @@ object PlayerFallback {
             ClientConfig(
                 name = "IOS",
                 id = "5",
-                version = "21.10.3",
-                userAgent = "com.google.ios.youtube/21.10.3 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
+                version = "21.47.3",
+                userAgent = "com.google.ios.youtube/21.47.3 (iPhone16,2; U; CPU iOS 18_7_0 like Mac OS X;)",
                 osName = "iPhone",
-                osVersion = "18.1.0.22B83",
+                osVersion = "18.7.0.22H20",
                 deviceMake = "Apple",
                 deviceModel = "iPhone16,2",
                 platform = "MOBILE"
@@ -171,7 +152,6 @@ object PlayerFallback {
         val deviceModel: String,
         val platform: String
     )
-
 
     private fun isPlayable(player: JSONObject): Boolean {
         val status = player.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
