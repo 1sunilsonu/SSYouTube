@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -234,6 +235,20 @@ private fun calculateCacheMb(context: Context): Long {
         dirSize(context.cacheDir) + dirSize(context.externalCacheDir)
     }.getOrDefault(0L)
     return bytes / (1024L * 1024L)
+}
+
+private fun savePipPref(context: Context, enabled: Boolean) {
+    context.getSharedPreferences("pip_settings", Context.MODE_PRIVATE)
+        .edit()
+        .putBoolean("enabled", enabled)
+        .apply()
+}
+
+private fun saveLiquidMiniPref(context: Context, enabled: Boolean) {
+    context.getSharedPreferences("mini_player_settings", Context.MODE_PRIVATE)
+        .edit()
+        .putBoolean("liquid_mini_player", enabled)
+        .apply()
 }
 
 @Composable
@@ -887,7 +902,7 @@ fun SettingsScreen(
                                 onClick = {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     pipEnabled = !pipEnabled
-                                    PipSettings.enabled = pipEnabled
+                                    savePipPref(context, pipEnabled)
                                 },
                             )
                             DropletTogglePill(
@@ -897,7 +912,7 @@ fun SettingsScreen(
                                 onClick = {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     liquidMini = !liquidMini
-                                    MiniPlayerSettings.useLiquidMiniPlayer = liquidMini
+                                    saveLiquidMiniPref(context, liquidMini)
                                 },
                             )
                         }
