@@ -10,6 +10,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,11 +50,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -110,6 +118,99 @@ val CookieShape = LobedShape(lobes = 9, depth = 0.075f)
 val SunnyShape = LobedShape(lobes = 8, depth = 0.05f)
 
 private val ScreenHeaderHorizontal = 16.dp
+
+/** GPU-cached 3D Convex Water Droplet Lens for circular header buttons (Search, Profile, Back). */
+internal fun Modifier.waterDropletCircle(isLightTheme: Boolean): Modifier = drawWithCache {
+    val radius = size.height / 2f
+    val corner = CornerRadius(radius, radius)
+    val minDim = size.minDimension.coerceAtLeast(1f)
+
+    val clearWaterBody = Brush.radialGradient(
+        0.00f to Color.White.copy(alpha = if (isLightTheme) 0.28f else 0.14f),
+        0.58f to Color.White.copy(alpha = if (isLightTheme) 0.18f else 0.08f),
+        0.84f to Color(0xFF5A6B82).copy(alpha = if (isLightTheme) 0.28f else 0.38f),
+        1.00f to Color(0xFF2B3545).copy(alpha = if (isLightTheme) 0.46f else 0.60f),
+        center = Offset(size.width * 0.50f, size.height * 0.48f),
+        radius = (size.maxDimension * 0.54f).coerceAtLeast(1f),
+    )
+
+    val topLeftGlow = Brush.radialGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (isLightTheme) 0.92f else 0.62f),
+            Color.White.copy(alpha = if (isLightTheme) 0.26f else 0.12f),
+            Color.Transparent,
+        ),
+        center = Offset(size.width * 0.30f, size.height * 0.24f),
+        radius = minDim * 0.52f,
+    )
+
+    val bottomCausticGlow = Brush.radialGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (isLightTheme) 0.76f else 0.42f),
+            Color(0xFFB8D8FF).copy(alpha = if (isLightTheme) 0.26f else 0.14f),
+            Color.Transparent,
+        ),
+        center = Offset(size.width * 0.54f, size.height * 0.84f),
+        radius = minDim * 0.45f,
+    )
+
+    val outerRimBrush = Brush.verticalGradient(
+        0.0f to Color.White.copy(alpha = if (isLightTheme) 0.98f else 0.78f),
+        0.48f to Color(0xFF6B7B92).copy(alpha = if (isLightTheme) 0.48f else 0.34f),
+        1.0f to Color.White.copy(alpha = if (isLightTheme) 0.94f else 0.64f),
+    )
+
+    val topCrescentBrush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (isLightTheme) 0.98f else 0.85f),
+            Color.White.copy(alpha = 0.0f),
+        ),
+        start = Offset(size.width * 0.16f, size.height * 0.14f),
+        end = Offset(size.width * 0.72f, size.height * 0.52f),
+    )
+
+    val bottomCrescentBrush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.0f),
+            Color.White.copy(alpha = if (isLightTheme) 0.92f else 0.60f),
+            Color.White.copy(alpha = 0.0f),
+        ),
+        start = Offset(size.width * 0.22f, size.height * 0.86f),
+        end = Offset(size.width * 0.78f, size.height * 0.86f),
+    )
+
+    val outerStrokePx = 1.3.dp.toPx()
+    val crescentStrokePx = 1.9.dp.toPx()
+    val insetPx = 2.8.dp.toPx()
+
+    onDrawBehind {
+        drawRoundRect(brush = clearWaterBody, cornerRadius = corner)
+        drawRoundRect(brush = topLeftGlow, cornerRadius = corner)
+        drawRoundRect(brush = bottomCausticGlow, cornerRadius = corner)
+        drawRoundRect(brush = outerRimBrush, cornerRadius = corner, style = Stroke(width = outerStrokePx))
+
+        val arcW = (size.width - insetPx * 2f).coerceAtLeast(4f)
+        val arcH = (size.height - insetPx * 2f).coerceAtLeast(4f)
+        drawArc(
+            brush = topCrescentBrush,
+            startAngle = 195f,
+            sweepAngle = 105f,
+            useCenter = false,
+            topLeft = Offset(insetPx, insetPx),
+            size = Size(arcW, arcH),
+            style = Stroke(width = crescentStrokePx, cap = StrokeCap.Round),
+        )
+        drawArc(
+            brush = bottomCrescentBrush,
+            startAngle = 38f,
+            sweepAngle = 104f,
+            useCenter = false,
+            topLeft = Offset(insetPx, insetPx),
+            size = Size(arcW, arcH),
+            style = Stroke(width = crescentStrokePx * 0.85f, cap = StrokeCap.Round),
+        )
+    }
+}
 
 @Composable
 fun ScreenHeader(
@@ -172,12 +273,23 @@ fun BrandMark() {
 @Composable
 fun CircleAction(icon: ImageVector, contentDescription: String, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
+    val isLight = !isSystemInDarkTheme() && ThemeSettings.mode != "dark" && ThemeSettings.mode != "amoled"
     Box(
         modifier = Modifier
-            .size(38.dp)
+            .size(40.dp)
             .pressable(onClick = onClick)
+            .shadow(
+                elevation = if (isLight) 4.dp else 5.dp,
+                shape = CircleShape,
+                ambientColor = Color.Black.copy(alpha = 0.22f),
+                spotColor = Color.Black.copy(alpha = 0.22f),
+            )
             .clip(CircleShape)
-            .background(c.surfaceContainerHigh),
+            .background(
+                if (isLight) Color(0xFFE6ECF5).copy(alpha = 0.78f)
+                else Color(0xFF1C212B).copy(alpha = 0.72f)
+            )
+            .waterDropletCircle(isLight),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription, tint = c.onSurface, modifier = Modifier.size(20.dp))
