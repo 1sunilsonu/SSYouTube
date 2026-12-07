@@ -31,7 +31,6 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -103,40 +102,35 @@ private fun View.navHaptic(
 
 /**
  * GPU-cached 3D Convex Water Droplet Lens:
- * - Crystal-clear center so underlying bar/icons show through
- * - Dark-silver refractive optical rim around the edge
- * - Sharp top-left curved white specular crescent + bottom caustic light arc
+ * Works identically on ALL Android devices (with or without RuntimeShader support).
  */
 private fun Modifier.waterDropletSphere(isLightTheme: Boolean): Modifier = drawWithCache {
     val radius = size.height / 2f
     val corner = CornerRadius(radius, radius)
     val minDim = size.minDimension.coerceAtLeast(1f)
 
-    // 1. Clear convex water body with subtle refractive edge darkening
     val clearWaterBody = Brush.radialGradient(
-        0.00f to Color.White.copy(alpha = if (isLightTheme) 0.22f else 0.10f),
-        0.58f to Color.White.copy(alpha = if (isLightTheme) 0.14f else 0.06f),
-        0.84f to Color(0xFF5A6B82).copy(alpha = if (isLightTheme) 0.24f else 0.34f),
-        1.00f to Color(0xFF2B3545).copy(alpha = if (isLightTheme) 0.44f else 0.58f),
+        0.00f to Color.White.copy(alpha = if (isLightTheme) 0.24f else 0.12f),
+        0.58f to Color.White.copy(alpha = if (isLightTheme) 0.15f else 0.07f),
+        0.84f to Color(0xFF5A6B82).copy(alpha = if (isLightTheme) 0.26f else 0.36f),
+        1.00f to Color(0xFF2B3545).copy(alpha = if (isLightTheme) 0.46f else 0.60f),
         center = Offset(size.width * 0.50f, size.height * 0.48f),
         radius = (size.maxDimension * 0.54f).coerceAtLeast(1f),
     )
 
-    // 2. Soft top-left wet light bloom
     val topLeftGlow = Brush.radialGradient(
         colors = listOf(
-            Color.White.copy(alpha = if (isLightTheme) 0.85f else 0.55f),
-            Color.White.copy(alpha = if (isLightTheme) 0.22f else 0.10f),
+            Color.White.copy(alpha = if (isLightTheme) 0.88f else 0.58f),
+            Color.White.copy(alpha = if (isLightTheme) 0.24f else 0.12f),
             Color.Transparent,
         ),
         center = Offset(size.width * 0.30f, size.height * 0.24f),
         radius = minDim * 0.50f,
     )
 
-    // 3. Bottom caustic light bounce
     val bottomCausticGlow = Brush.radialGradient(
         colors = listOf(
-            Color.White.copy(alpha = if (isLightTheme) 0.72f else 0.38f),
+            Color.White.copy(alpha = if (isLightTheme) 0.74f else 0.40f),
             Color(0xFFB8D8FF).copy(alpha = if (isLightTheme) 0.24f else 0.12f),
             Color.Transparent,
         ),
@@ -144,17 +138,15 @@ private fun Modifier.waterDropletSphere(isLightTheme: Boolean): Modifier = drawW
         radius = minDim * 0.44f,
     )
 
-    // 4. Outer glass meniscus border
     val outerRimBrush = Brush.verticalGradient(
-        0.0f to Color.White.copy(alpha = if (isLightTheme) 0.98f else 0.76f),
-        0.48f to Color(0xFF6B7B92).copy(alpha = if (isLightTheme) 0.46f else 0.32f),
-        1.0f to Color.White.copy(alpha = if (isLightTheme) 0.92f else 0.62f),
+        0.0f to Color.White.copy(alpha = if (isLightTheme) 0.98f else 0.78f),
+        0.48f to Color(0xFF6B7B92).copy(alpha = if (isLightTheme) 0.48f else 0.34f),
+        1.0f to Color.White.copy(alpha = if (isLightTheme) 0.94f else 0.64f),
     )
 
-    // 5. Curved specular crescent highlight (top-left) & caustic arc (bottom)
     val topCrescentBrush = Brush.linearGradient(
         colors = listOf(
-            Color.White.copy(alpha = if (isLightTheme) 0.98f else 0.82f),
+            Color.White.copy(alpha = if (isLightTheme) 0.98f else 0.84f),
             Color.White.copy(alpha = 0.0f),
         ),
         start = Offset(size.width * 0.16f, size.height * 0.14f),
@@ -163,7 +155,7 @@ private fun Modifier.waterDropletSphere(isLightTheme: Boolean): Modifier = drawW
     val bottomCrescentBrush = Brush.linearGradient(
         colors = listOf(
             Color.White.copy(alpha = 0.0f),
-            Color.White.copy(alpha = if (isLightTheme) 0.90f else 0.58f),
+            Color.White.copy(alpha = if (isLightTheme) 0.92f else 0.60f),
             Color.White.copy(alpha = 0.0f),
         ),
         start = Offset(size.width * 0.22f, size.height * 0.86f),
@@ -258,16 +250,15 @@ fun LiquidBottomTabs(
     val isLightTheme = !isDarkSurface && !isSystemInDarkTheme() && ThemeSettings.mode != "dark" && ThemeSettings.mode != "amoled"
     val isAmoled = ThemeSettings.mode == "amoled"
     val glassSupported = GlassQuality.effectsSupported
-    val solidContainer = if (isAmoled) Color.Black else MaterialTheme.colorScheme.surfaceContainer
-    // Smoked translucent glass track (like Design #3) so the clear 3D water droplet pops vividly
     val containerColor = when {
-        !glassSupported -> solidContainer
+        !glassSupported && isAmoled -> Color(0xFF0A0A0C).copy(alpha = 0.90f)
+        !glassSupported && isLightTheme -> Color(0xFFDCE2EC).copy(alpha = 0.88f)
+        !glassSupported -> Color(0xFF181C24).copy(alpha = 0.88f)
         isAmoled -> Color(0xFF0A0A0C).copy(alpha = 0.72f)
         isLightTheme -> Color(0xFF3A4250).copy(alpha = 0.24f)
         else -> Color(0xFF14171F).copy(alpha = 0.62f)
     }
 
-    // Outer container is 68.dp tall while glass bar is 60.dp tall -> 68.dp droplet bulges 4.dp above & below!
     BoxWithConstraints(
         modifier.height(68.dp),
         contentAlignment = Alignment.CenterStart
@@ -371,8 +362,8 @@ fun LiquidBottomTabs(
         val trackRimBrush = remember(isLightTheme) {
             Brush.verticalGradient(
                 listOf(
-                    Color.White.copy(alpha = if (isLightTheme) 0.88f else 0.36f),
-                    Color.White.copy(alpha = if (isLightTheme) 0.28f else 0.10f),
+                    Color.White.copy(alpha = if (isLightTheme) 0.92f else 0.38f),
+                    Color.White.copy(alpha = if (isLightTheme) 0.30f else 0.10f),
                 )
             )
         }
@@ -408,13 +399,15 @@ fun LiquidBottomTabs(
                             .border(1.dp, trackRimBrush, Capsule())
                     } else {
                         Modifier
+                            .shadow(
+                                elevation = 6.dp,
+                                shape = Capsule(),
+                                ambientColor = Color.Black.copy(alpha = 0.22f),
+                                spotColor = Color.Black.copy(alpha = 0.22f),
+                            )
                             .clip(Capsule())
                             .background(containerColor)
-                            .border(
-                                1.dp,
-                                if (isLightTheme) Color.White.copy(alpha = 0.90f) else MaterialTheme.colorScheme.outlineVariant,
-                                Capsule(),
-                            )
+                            .border(1.dp, trackRimBrush, Capsule())
                     }
                 )
                 .then(interactiveHighlight.modifier)
@@ -422,7 +415,7 @@ fun LiquidBottomTabs(
                 .fillMaxWidth()
         )
 
-        // Bulging 3D Circular Water Droplet Sphere (68.dp diameter -> extends 4.dp above & below track)
+        // Bulging 3D Circular Water Droplet Sphere (renders identically on ALL mobile models)
         val isDropletAnimating = dampedDragAnimation.pressProgress > 0.01f ||
             abs(dampedDragAnimation.value - dampedDragAnimation.targetValue) > 0.02f
         Box(
@@ -467,7 +460,7 @@ fun LiquidBottomTabs(
                                 }
                             )
                             .waterDropletSphere(isLightTheme)
-                    } else if (glassSupported) {
+                    } else {
                         Modifier
                             .shadow(
                                 elevation = 7.dp,
@@ -477,10 +470,6 @@ fun LiquidBottomTabs(
                             )
                             .clip(CircleShape)
                             .waterDropletSphere(isLightTheme)
-                    } else {
-                        Modifier
-                            .clip(CircleShape)
-                            .background(if (isLightTheme) Color.White else MaterialTheme.colorScheme.surfaceContainerHighest)
                     }
                 )
                 .size(dropletSizeDp)
@@ -605,7 +594,6 @@ fun LiquidGlassSliderTabs(
     val isAmoled = ThemeSettings.mode == "amoled"
     val glassSupported = backdrop != null && GlassQuality.effectsSupported
 
-    // Pastel cyan-to-rose frosted glass track matching Design #3 top filter bar
     val trackBrush = remember(isLightTheme, isAmoled) {
         when {
             isLightTheme -> Brush.horizontalGradient(
@@ -637,7 +625,6 @@ fun LiquidGlassSliderTabs(
     }
 
     val dropletHeight = height + 8.dp
-    // Outer container is 8.dp taller than track so the 3D water droplet bulges 4.dp above & below!
     BoxWithConstraints(
         modifier = modifier.fillMaxWidth().height(dropletHeight),
         contentAlignment = Alignment.CenterStart,
@@ -732,7 +719,6 @@ fun LiquidGlassSliderTabs(
             )
         }
 
-        // Frosted pastel glass track
         Box(
             Modifier
                 .graphicsLayer { translationX = panelOffset }
@@ -767,7 +753,7 @@ fun LiquidGlassSliderTabs(
                 .fillMaxWidth()
         )
 
-        // Bulging 3D Water Droplet Bubble on Top Filter Tabs (extends 4.dp above & below track)
+        val pillHeight = (height - 4.dp).coerceAtLeast(26.dp)
         val isDropletAnimating = dampedDragAnimation.pressProgress > 0.01f ||
             abs(dampedDragAnimation.value - dampedDragAnimation.targetValue) > 0.02f
         Box(
@@ -793,8 +779,8 @@ fun LiquidGlassSliderTabs(
                                 effects = {
                                     val progress = dampedDragAnimation.pressProgress.coerceAtLeast(0.50f)
                                     lens(
-                                        10f.dp.toPx() * progress,
-                                        16f.dp.toPx() * progress,
+                                        9f.dp.toPx() * progress,
+                                        14f.dp.toPx() * progress,
                                         chromaticAberration = true
                                     )
                                 },
@@ -821,7 +807,7 @@ fun LiquidGlassSliderTabs(
                             .waterDropletSphere(isLightTheme)
                     }
                 )
-                .height(dropletHeight)
+                .height(pillHeight)
                 .width(dropletWidthDp)
         )
 
