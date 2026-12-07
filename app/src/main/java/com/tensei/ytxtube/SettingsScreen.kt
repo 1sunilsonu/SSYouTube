@@ -2,7 +2,6 @@ package com.tensei.ytxtube
 
 import android.app.Activity
 import android.content.Context
-import android.content.Intent
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.WindowManager
@@ -275,7 +274,6 @@ fun SettingsScreen(
 
     LaunchedEffect(Unit) {
         ThemeSettings.init(context)
-        RefreshRateSettings.init(context)
         LanguageSettings.init(context)
         themeMode = ThemeSettings.mode
         refreshHz = RefreshRateSettings.targetHz
@@ -290,7 +288,6 @@ fun SettingsScreen(
             .edit()
             .putInt("target_hz", hz)
             .apply()
-        RefreshRateSettings.init(context)
         (context as? Activity)?.let { act ->
             RefreshRateSettings.applyToActivity(act)
             val win = act.window ?: return
@@ -736,11 +733,7 @@ fun SettingsScreen(
                     trailingIcon = Icons.Rounded.ExpandMore,
                     onClick = {
                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        runCatching {
-                            context.startActivity(Intent(context, Class.forName("com.tensei.ytxtube.GeneralModActivity")))
-                        }.onFailure {
-                            android.widget.Toast.makeText(context, "All modifications are active", android.widget.Toast.LENGTH_SHORT).show()
-                        }
+                        android.widget.Toast.makeText(context, "All modifications are active", android.widget.Toast.LENGTH_SHORT).show()
                     },
                 )
             }
