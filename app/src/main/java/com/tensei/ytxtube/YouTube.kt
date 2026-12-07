@@ -584,7 +584,6 @@ object StreamCache {
             if (!speculative) {
                 CaptionTracks.put(id, CaptionTracks.fromStreamInfo(it))
                 if (it.subtitles.isEmpty()) {
-                    // Load fallback captions asynchronously so video playback never waits on timedtext
                     prefetcher.execute { runCatching { CaptionTracks.load(id) } }
                 }
             }
@@ -641,6 +640,7 @@ object QualityPreference {
     private const val KEY_SPECIFIC_VIDEO = "specific_video_height"
     private const val KEY_SPECIFIC_SHORTS = "specific_shorts_height"
     private const val DEFAULT_VIDEO_HEIGHT = 360
+    private const val DEFAULT_SHORTS_HEIGHT = 1080
     private var prefs: SharedPreferences? = null
 
     @Volatile
@@ -659,7 +659,7 @@ object QualityPreference {
     var specificVideoHeight by mutableStateOf<Int?>(DEFAULT_VIDEO_HEIGHT)
         private set
 
-    var specificShortsHeight by mutableStateOf<Int?>(DEFAULT_VIDEO_HEIGHT)
+    var specificShortsHeight by mutableStateOf<Int?>(DEFAULT_SHORTS_HEIGHT)
         private set
 
     val videoQualityDisplay: String
@@ -670,7 +670,7 @@ object QualityPreference {
 
     val shortsQualityDisplay: String
         get() = when (shortsQualityMode) {
-            PlaybackQualityMode.SPECIFIC -> "${specificShortsHeight ?: DEFAULT_VIDEO_HEIGHT}p (${I18n.t("always", "Always")})"
+            PlaybackQualityMode.SPECIFIC -> "${specificShortsHeight ?: DEFAULT_SHORTS_HEIGHT}p (${I18n.t("always", "Always")})"
             else -> shortsQualityMode.displayLabel
         }
 
@@ -700,7 +700,7 @@ object QualityPreference {
         }
         val resolvedShortsHeight = prefs?.getInt(KEY_SPECIFIC_SHORTS, 0)
             ?.takeIf { it > 0 && it in QUALITY_LADDER }
-            ?: DEFAULT_VIDEO_HEIGHT
+            ?: DEFAULT_SHORTS_HEIGHT
 
         shortsQualityMode = resolvedShortsMode
         specificShortsHeight = resolvedShortsHeight
@@ -951,7 +951,7 @@ object StreamSelection {
             compareBy<VideoStream> { it.tier() }
                 .thenBy { if (hdr && HdrSupport.isHdr(it)) 1 else 0 }
                 .thenBy { it.fps }
-                .thenBy { if (it.format == MediaFormat.WEBM) 1 else 0 }
+                .thenBy { if (it.format == MediaFormat.MPEG_4) 1 else 0 }
                 .thenBy { it.bitrate }
 
         fun lowest(): Comparator<VideoStream> =
@@ -965,10 +965,10 @@ object StreamSelection {
                 .thenBy { it.fps }
                 .thenBy { it.bitrate }
 
-        val candidates = usableVideos(info, hdr).filter { it.tier() <= 2160 }
+        val candidates = usableVideos(info, hdr).filter { it.tier() <= 1080 }
         val shortsMode = QualityPreference.shortsQualityMode
         val lockedShortsHeight = when (shortsMode) {
-            PlaybackQualityMode.SPECIFIC -> QualityPreference.specificShortsHeight ?: 360
+            PlaybackQualityMode.SPECIFIC -> QualityPreference.specificShortsHeight ?: 1080
             else -> null
         }
         val video = when {
