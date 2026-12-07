@@ -186,8 +186,21 @@ object Account {
         } else {
             activeAccountId = null
             profile = null
+            clientVersion = s.get(KEY_CLIENT_VERSION)?.takeIf { it.isNotBlank() } ?: FALLBACK_CLIENT_VERSION
+            visitorData = s.get(KEY_VISITOR)?.takeIf { it.isNotBlank() }
         }
         publish()
+
+        // Automatically sync live YouTube clientVersion & visitorData on every launch
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            refreshClientConfig()
+            if (active != null) {
+                withContext(Dispatchers.Main) {
+                    saveActive()
+                    persistAccounts()
+                }
+            }
+        }
 
         if (entries.isNotEmpty()) {
             kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
@@ -575,11 +588,11 @@ object Account {
 
     private fun refreshClientConfig() {
         runCatching {
-            val request = Request.Builder().url("https://www.youtube.com/?hl=en")
+            val reqBuilder = Request.Builder().url("https://www.youtube.com/?hl=en")
                 .header("User-Agent", Net.USER_AGENT)
-                .header("Cookie", cookieHeader())
-                .build()
-            Net.client.newCall(request).execute().use { r ->
+            val ck = cookieHeader()
+            if (ck.isNotEmpty()) reqBuilder.header("Cookie", ck)
+            Net.client.newCall(reqBuilder.build()).execute().use { r ->
                 absorbSetCookies(r.headers("Set-Cookie"))
                 val html = r.body?.string().orEmpty()
                 Regex("\"INNERTUBE_CLIENT_VERSION\":\"([^\"]+)\"").find(html)?.groupValues?.get(1)?.let { clientVersion = it }
@@ -637,7 +650,7 @@ object Account {
     }
 
     const val ORIGIN = "https://www.youtube.com"
-    private const val FALLBACK_CLIENT_VERSION = "2.20260901.00.00"
+    private const val FALLBACK_CLIENT_VERSION = "2.20261207.00.00"
     private const val KEY_COOKIES = "cookies"
     private const val KEY_CLIENT_VERSION = "client_version"
     private const val KEY_VISITOR = "visitor"
@@ -708,7 +721,7 @@ object InnerTube {
     private const val MUSIC_BASE = "https://music.youtube.com/youtubei/v1/"
     private const val MUSIC_ORIGIN = "https://music.youtube.com"
     private const val WEB_REMIX_CLIENT_NAME = "67"
-    private const val WEB_REMIX_CLIENT_VERSION = "1.20250101.01.00"
+    private const val WEB_REMIX_CLIENT_VERSION = "1.20261207.01.00"
 
     internal fun postMusic(endpoint: String, body: JSONObject = JSONObject(), anonymous: Boolean = false): JSONObject {
         val auth = if (anonymous || !Account.signedIn) null else Account.authorization(MUSIC_ORIGIN)
