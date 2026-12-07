@@ -6,10 +6,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,11 +20,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,7 +36,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,10 +44,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -56,11 +58,6 @@ import kotlinx.coroutines.launch
 private const val SIGN_IN_URL =
     "https://accounts.google.com/ServiceLogin?service=youtube&hl=en&prompt=select_account" +
         "&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Dm%26hl%3Den%26next%3D%252F"
-
-
-
-
-
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -180,7 +177,7 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
                 Column(
                     Modifier.fillMaxSize().background(c.surface).padding(32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                    verticalArrangement = Arrangement.Center,
                 ) {
                     if (error == null) {
                         CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(36.dp))
@@ -197,7 +194,6 @@ fun SignInScreen(onDone: () -> Unit, onCancel: () -> Unit) {
     }
 }
 
-
 @Composable
 fun HeaderActions(onSearch: () -> Unit, onAccount: () -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -206,39 +202,49 @@ fun HeaderActions(onSearch: () -> Unit, onAccount: () -> Unit) {
     }
 }
 
-
 @Composable
 fun AccountAction(onClick: () -> Unit) {
     val profile = Account.profile
     val c = MaterialTheme.colorScheme
-    val backdrop = LocalGlassBackdrop.current
-    val glass = if (backdrop != null) {
-        Modifier.liquidGlass(
-            backdrop,
-            glassSpec(
-                shape = CircleShape,
-                tint = c.surfaceContainerHighest.copy(alpha = 0.46f),
-                blur = 20.dp,
-                refractionHeight = 12.dp,
-                refractionAmount = 18.dp,
-            ),
-        )
-    } else {
-        Modifier.background(c.surfaceContainerHigh)
-    }
+    val isLight = !isSystemInDarkTheme() && ThemeSettings.mode != "dark" && ThemeSettings.mode != "amoled"
+    val baseFill = if (isLight) Color(0xFFE6ECF5).copy(alpha = 0.78f) else Color(0xFF1C212B).copy(alpha = 0.72f)
+    val shadowColor = Color.Black.copy(alpha = 0.22f)
+
     if (profile == null) {
         Box(
-            Modifier.size(42.dp).pressable(onClick = onClick).clip(CircleShape).then(glass),
+            modifier = Modifier
+                .size(40.dp)
+                .pressable(onClick = onClick)
+                .shadow(
+                    elevation = if (isLight) 4.dp else 5.dp,
+                    shape = CircleShape,
+                    ambientColor = shadowColor,
+                    spotColor = shadowColor,
+                )
+                .clip(CircleShape)
+                .background(baseFill)
+                .waterDropletCircle(isLight),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.AccountCircle, "Sign in", tint = c.onSurface, modifier = Modifier.size(23.dp))
+            Icon(Icons.Rounded.AccountCircle, "Sign in", tint = c.onSurface, modifier = Modifier.size(22.dp))
         }
     } else {
         Box(
-            Modifier.size(46.dp).pressable(onClick = onClick).clip(CircleShape).then(glass).padding(4.dp),
+            modifier = Modifier
+                .size(42.dp)
+                .pressable(onClick = onClick)
+                .shadow(
+                    elevation = if (isLight) 4.dp else 5.dp,
+                    shape = CircleShape,
+                    ambientColor = shadowColor,
+                    spotColor = shadowColor,
+                )
+                .clip(CircleShape)
+                .background(baseFill),
             contentAlignment = Alignment.Center,
         ) {
-            ChannelAvatar(profile.avatar, profile.name, size = 38)
+            ChannelAvatar(profile.avatar, profile.name, size = 34)
+            Box(Modifier.fillMaxSize().waterDropletCircle(isLight))
         }
     }
 }
