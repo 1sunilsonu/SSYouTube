@@ -233,24 +233,6 @@ private fun calculateCacheMb(context: Context): Long {
     return bytes / (1024L * 1024L)
 }
 
-private fun persistThemeMode(context: Context, mode: String) {
-    runCatching {
-        val prefs = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
-        prefs.edit().putString("theme_mode", mode).putString("mode", mode).apply()
-        val prop = ThemeSettings::class.java.getDeclaredField("mode")
-        prop.isAccessible = true
-        prop.set(ThemeSettings, mode)
-    }
-}
-
-private fun persistLanguageCode(context: Context, code: String) {
-    runCatching {
-        val prefs = context.getSharedPreferences("language", Context.MODE_PRIVATE)
-        prefs.edit().putString("language_code", code).putString("lang", code).apply()
-        runCatching { LanguageSettings.init(context) }
-    }
-}
-
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
@@ -288,46 +270,48 @@ fun SettingsScreen(
 
     var themeMode by remember { mutableStateOf(ThemeSettings.mode) }
     var refreshHz by remember { mutableStateOf(RefreshRateSettings.targetHz) }
-    var langCode by remember { mutableStateOf(LanguageSettings.languageCode) }
+    var langCode by remember { mutableStateOf(LanguageSettings.currentCode) }
     var cacheMb by remember { mutableStateOf(calculateCacheMb(context)) }
 
     LaunchedEffect(Unit) {
-        runCatching { ThemeSettings.init(context) }
-        runCatching { RefreshRateSettings.init(context) }
-        runCatching { LanguageSettings.init(context) }
+        ThemeSettings.init(context)
+        RefreshRateSettings.init(context)
+        LanguageSettings.init(context)
         themeMode = ThemeSettings.mode
         refreshHz = RefreshRateSettings.targetHz
-        langCode = LanguageSettings.languageCode
+        langCode = LanguageSettings.currentCode
         cacheMb = calculateCacheMb(context)
     }
 
     fun applyRefreshRate(hz: Int) {
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         refreshHz = hz
-        runCatching { RefreshRateSettings.updateTargetHz(hz) }
+        context.getSharedPreferences("refresh_rate", Context.MODE_PRIVATE)
+            .edit()
+            .putInt("target_hz", hz)
+            .apply()
+        RefreshRateSettings.init(context)
         (context as? Activity)?.let { act ->
-            runCatching { RefreshRateSettings.applyToActivity(act) }
-            runCatching {
-                val win = act.window ?: return@runCatching
-                val lp: WindowManager.LayoutParams = win.attributes
-                val disp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    act.display
-                } else {
-                    @Suppress("DEPRECATION")
-                    act.windowManager?.defaultDisplay
-                }
-                if (disp != null) {
-                    val modes = disp.supportedModes
-                    val desired = if (hz > 0) hz.toFloat() else modes.maxOfOrNull { it.refreshRate } ?: 90f
-                    val best = modes
-                        .filter { it.physicalWidth == disp.mode.physicalWidth && it.physicalHeight == disp.mode.physicalHeight }
-                        .minByOrNull { kotlin.math.abs(it.refreshRate - desired) }
-                        ?: modes.minByOrNull { kotlin.math.abs(it.refreshRate - desired) }
-                    if (best != null) {
-                        lp.preferredDisplayModeId = best.modeId
-                        lp.preferredRefreshRate = best.refreshRate
-                        win.attributes = lp
-                    }
+            RefreshRateSettings.applyToActivity(act)
+            val win = act.window ?: return
+            val lp: WindowManager.LayoutParams = win.attributes
+            val disp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                act.display
+            } else {
+                @Suppress("DEPRECATION")
+                act.windowManager?.defaultDisplay
+            }
+            if (disp != null) {
+                val modes = disp.supportedModes
+                val desired = if (hz > 0) hz.toFloat() else modes.maxOfOrNull { it.refreshRate } ?: 90f
+                val best = modes
+                    .filter { it.physicalWidth == disp.mode.physicalWidth && it.physicalHeight == disp.mode.physicalHeight }
+                    .minByOrNull { kotlin.math.abs(it.refreshRate - desired) }
+                    ?: modes.minByOrNull { kotlin.math.abs(it.refreshRate - desired) }
+                if (best != null) {
+                    lp.preferredDisplayModeId = best.modeId
+                    lp.preferredRefreshRate = best.refreshRate
+                    win.attributes = lp
                 }
             }
         }
@@ -336,29 +320,25 @@ fun SettingsScreen(
     fun applyThemeMode(mode: String) {
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         themeMode = mode
-        persistThemeMode(context, mode)
+        ThemeSettings.chooseMode(mode)
     }
 
     fun applyLanguage(code: String) {
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         langCode = code
-        persistLanguageCode(context, code)
+        LanguageSettings.choose(context, code)
     }
 
     fun clearAppCache() {
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-        runCatching {
-            context.cacheDir?.deleteRecursively()
-            context.externalCacheDir?.deleteRecursively()
-        }
+        context.cacheDir?.deleteRecursively()
+        context.externalCacheDir?.deleteRecursively()
         cacheMb = calculateCacheMb(context)
         android.widget.Toast.makeText(context, "Cache cleared", android.widget.Toast.LENGTH_SHORT).show()
     }
 
     val versionName = remember(context) {
-        runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.3.156"
-        }.getOrDefault("2.3.156")
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.3.156"
     }
 
     Column(
@@ -400,7 +380,7 @@ fun SettingsScreen(
             }
             Spacer(Modifier.width(14.dp))
             Text(
-                text = "Settings",
+                text = I18n.t("settings", "Settings"),
                 fontFamily = RoundedHeavy,
                 fontWeight = FontWeight.Bold,
                 fontSize = 24.sp,
@@ -429,7 +409,7 @@ fun SettingsScreen(
                             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                             if (profile == null) onSignIn()
                             else {
-                                runCatching { Account.signOut() }
+                                Account.signOut()
                                 onSignedOut()
                             }
                         }
@@ -491,7 +471,7 @@ fun SettingsScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = if (profile == null) "Sign in" else "Sign out",
+                            text = if (profile == null) "Sign in" else I18n.t("sign_out", "Sign out"),
                             color = if (profile == null) Color(0xFFE01E46) else c.onSurface,
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
@@ -502,7 +482,7 @@ fun SettingsScreen(
 
             item(key = "customization_section") {
                 Text(
-                    text = "Customization",
+                    text = I18n.t("customization", "Customization"),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = c.onSurface,
@@ -540,13 +520,13 @@ fun SettingsScreen(
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                "Appearance & Theme",
+                                I18n.t("appearance_theme", "Appearance & Theme"),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp,
                                 color = c.onSurface,
                             )
                             Text(
-                                "Theme mode, color palette and UI style",
+                                I18n.t("appearance_sub", "Theme mode, color palette and UI style"),
                                 fontSize = 12.5.sp,
                                 color = c.onSurfaceVariant,
                                 maxLines = 1,
@@ -567,10 +547,10 @@ fun SettingsScreen(
                         exit = shrinkVertically() + fadeOut(),
                     ) {
                         val modes = listOf(
-                            "system" to "System",
-                            "light" to "Light",
-                            "dark" to "Dark",
-                            "amoled" to "AMOLED",
+                            "system" to I18n.t("theme_system", "System"),
+                            "light" to I18n.t("theme_light", "Light"),
+                            "dark" to I18n.t("theme_dark", "Dark"),
+                            "amoled" to I18n.t("theme_amoled", "AMOLED"),
                         )
                         Row(
                             modifier = Modifier
@@ -743,7 +723,7 @@ fun SettingsScreen(
 
             item(key = "general_mod_section") {
                 Text(
-                    text = "Player & Interface",
+                    text = I18n.t("player_interface", "Player & Interface"),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = c.onSurface,
@@ -751,19 +731,23 @@ fun SettingsScreen(
                 )
                 SettingsAuroraRow(
                     icon = Icons.Rounded.Tune,
-                    title = "General Modification",
-                    subtitle = "Font, gestures, quality & downloads",
+                    title = I18n.t("general_modification", "General Modification"),
+                    subtitle = I18n.t("general_modification_sub", "Font, gestures, quality & downloads"),
                     trailingIcon = Icons.Rounded.ExpandMore,
                     onClick = {
                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        android.widget.Toast.makeText(context, "All modifications are active", android.widget.Toast.LENGTH_SHORT).show()
+                        runCatching {
+                            context.startActivity(Intent(context, Class.forName("com.tensei.ytxtube.GeneralModActivity")))
+                        }.onFailure {
+                            android.widget.Toast.makeText(context, "All modifications are active", android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     },
                 )
             }
 
             item(key = "language_section") {
                 Text(
-                    text = "Language",
+                    text = I18n.t("language_section", "Language"),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = c.onSurface,
@@ -801,13 +785,13 @@ fun SettingsScreen(
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                "Language",
+                                I18n.t("language", "Language"),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp,
                                 color = c.onSurface,
                             )
                             Text(
-                                if (langCode == "hi") "हिन्दी (Hindi)" else if (langCode == "en") "English" else "Auto (System)",
+                                LanguageSettings.currentDisplay(),
                                 fontSize = 12.5.sp,
                                 color = c.onSurfaceVariant,
                             )
@@ -868,7 +852,7 @@ fun SettingsScreen(
 
             item(key = "storage_section") {
                 Text(
-                    text = "Data & Storage",
+                    text = I18n.t("data_storage", "Data & Storage"),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = c.onSurface,
@@ -906,7 +890,7 @@ fun SettingsScreen(
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                "Storage Usage",
+                                I18n.t("storage_usage", "Storage Usage"),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp,
                                 color = c.onSurface,
@@ -965,7 +949,7 @@ fun SettingsScreen(
 
             item(key = "about_section") {
                 Text(
-                    text = "About",
+                    text = I18n.t("about", "About"),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = c.onSurface,
@@ -982,7 +966,7 @@ fun SettingsScreen(
                         Icon(Icons.Rounded.Info, null, tint = c.onSurface, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("Version", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.onSurface)
+                            Text(I18n.t("version", "Version"), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.onSurface)
                             Text("SSYouTube $versionName", fontSize = 12.sp, color = c.onSurfaceVariant)
                         }
                         Box(
@@ -991,7 +975,7 @@ fun SettingsScreen(
                                 .background(Color(0xFF134E2A))
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
-                            Text("• Up to date", color = Color(0xFF8CF2B0), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("• ${I18n.t("up_to_date", "Up to date")}", color = Color(0xFF8CF2B0), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
 
@@ -1007,8 +991,8 @@ fun SettingsScreen(
                         Icon(Icons.Rounded.SystemUpdate, null, tint = c.onSurface, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("Check for updates", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.onSurface)
-                            Text("New GitHub releases install from inside the app", fontSize = 12.sp, color = c.onSurfaceVariant)
+                            Text(I18n.t("check_updates", "Check for updates"), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.onSurface)
+                            Text(I18n.t("check_updates_sub", "New GitHub releases install from inside the app"), fontSize = 12.sp, color = c.onSurfaceVariant)
                         }
                         Icon(Icons.Rounded.ExpandMore, null, tint = c.onSurfaceVariant, modifier = Modifier.size(20.dp))
                     }
@@ -1017,7 +1001,7 @@ fun SettingsScreen(
                         Icon(Icons.Rounded.Code, null, tint = c.onSurface, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("Developer", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.onSurface)
+                            Text(I18n.t("developer", "Developer"), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.onSurface)
                             Text("Sunil Sonu · SS", fontSize = 12.sp, color = c.onSurfaceVariant)
                         }
                     }
