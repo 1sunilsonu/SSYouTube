@@ -81,9 +81,14 @@ import coil.size.Precision
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
+
+private fun safeMusicThumb(raw: String?, videoId: String?): String? =
+    runCatching { highResMusicThumbnail(raw) }.getOrNull()
+        ?: videoId?.takeIf { it.isNotBlank() }?.let { runCatching { sharpenFeedThumbnail(null, it) }.getOrNull() }
+        ?: raw?.takeIf { it.isNotBlank() }
 
 fun isMusicTrack(video: VideoItem): Boolean {
     val t = video.title.lowercase()
@@ -152,15 +157,15 @@ class MusicFeedState(private val scope: CoroutineScope) {
     }
 
     fun loadAll(lib: LibraryData) {
-        RecentMusic.load()
+        runCatching { RecentMusic.load() }
         initialLoaded = true
         loading = true
         error = null
         job?.cancel()
         job = scope.launch {
-            try {
-                coroutineScope {
-                    val signedIn = Account.signedIn
+            runCatching {
+                supervisorScope {
+                    val signedIn = runCatching { Account.signedIn }.getOrDefault(false)
 
                     val homeDeferred = async {
                         withTimeoutOrNull(5_000L) {
@@ -174,22 +179,18 @@ class MusicFeedState(private val scope: CoroutineScope) {
                                 runCatching { InnerTube.musicHistory() }.getOrDefault(emptyList())
                             }.orEmpty()
                         } else emptyList()
-                        val local = lib.history.videos.filter { isMusicTrack(it) }
-                        (RecentMusic.items + network + local)
+                        val cachedRecent = runCatching { RecentMusic.items }.getOrDefault(emptyList())
+                        val local = runCatching { lib.history.videos.filter { isMusicTrack(it) } }.getOrDefault(emptyList())
+                        (cachedRecent + network + local)
                             .distinctBy { it.id }
-                            .map {
-                                it.copy(
-                                    thumbnail = highResMusicThumbnail(it.thumbnail)
-                                        ?: sharpenFeedThumbnail(null, it.id),
-                                )
-                            }
+                            .map { it.copy(thumbnail = safeMusicThumb(it.thumbnail, it.id)) }
                     }
 
                     val likedDeferred = async {
                         if (signedIn) {
                             withTimeoutOrNull(4_000L) {
                                 runCatching { InnerTube.musicLiked() }.getOrDefault(emptyList()).map {
-                                    it.copy(thumbnail = highResMusicThumbnail(it.thumbnail) ?: sharpenFeedThumbnail(null, it.id))
+                                    it.copy(thumbnail = safeMusicThumb(it.thumbnail, it.id))
                                 }
                             }.orEmpty()
                         } else emptyList()
@@ -213,12 +214,7 @@ class MusicFeedState(private val scope: CoroutineScope) {
                                 }.orEmpty()
                                     .distinctBy { it.id }
                                     .take(12)
-                                    .map { v ->
-                                        v.copy(
-                                            thumbnail = highResMusicThumbnail(v.thumbnail)
-                                                ?: sharpenFeedThumbnail(null, v.id),
-                                        )
-                                    }
+                                    .map { v -> v.copy(thumbnail = safeMusicThumb(v.thumbnail, v.id)) }
                                 title to tracks
                             }
                         }.map { it.await() }.filter { it.second.isNotEmpty() }
@@ -231,11 +227,10 @@ class MusicFeedState(private val scope: CoroutineScope) {
                     recentPlays = fetchedHistory
                     likedTracks = fetchedLiked
                 }
-            } catch (t: Throwable) {
+            }.onFailure { t ->
                 error = t.message ?: "Failed to load YouTube Music"
-            } finally {
-                loading = false
             }
+            loading = false
         }
     }
 }
@@ -270,7 +265,7 @@ fun MusicScreen(
         state.shelves.size,
         state.fallbackShelves.size,
     ) {
-        if (!state.loading) listState.scrollToItem(0, 0)
+        if (!state.loading) runCatching { listState.scrollToItem(0, 0) }
     }
     val context = LocalContext.current
 
@@ -301,7 +296,7 @@ fun MusicScreen(
             }
             if (mix == item) {
                 mixSongs = resolved.distinctBy { s -> s.id }.map { s ->
-                    s.copy(thumbnail = highResMusicThumbnail(s.thumbnail) ?: sharpenFeedThumbnail(null, s.id))
+                    s.copy(thumbnail = safeMusicThumb(s.thumbnail, s.id))
                 }
                 if (mixSongs.isEmpty()) mixError = "Couldn't load songs for this mix."
                 mixLoading = false
@@ -322,15 +317,15 @@ fun MusicScreen(
 
     LaunchedEffect(Unit) {
         state.ensureLoaded(lib)
-        lib.history.ensureLoaded()
-        listState.scrollToItem(0, 0)
+        runCatching { lib.history.ensureLoaded() }
+        runCatching { listState.scrollToItem(0, 0) }
     }
 
     val c = MaterialTheme.colorScheme
-    val signedIn = Account.signedIn
+    val signedIn = runCatching { Account.signedIn }.getOrDefault(false)
 
     fun downloadAudio(video: VideoItem) {
-        val ok = Downloads.enqueueMusic(video)
+        val ok = runCatching { Downloads.enqueueMusic(video) }.getOrDefault(false)
         if (ok) {
             Toast.makeText(context, "Downloading audio: ${video.title}", Toast.LENGTH_SHORT).show()
         } else {
@@ -492,7 +487,7 @@ fun MusicScreen(
                                 val directTracks = remember(shelf) {
                                     shelf.items
                                         .filter { it.videoId != null && it.browseId.isNullOrEmpty() && it.playlistId.isNullOrEmpty() }
-                                        .mapNotNull { it.toVideoItem() }
+                                        .mapNotNull { runCatching { it.toVideoItem() }.getOrNull() }
                                 }
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     MusicSectionHeader(
@@ -509,7 +504,7 @@ fun MusicScreen(
                                             MusicShelfCard(
                                                 item = item,
                                                 onClick = {
-                                                    val direct = item.toVideoItem()
+                                                    val direct = runCatching { item.toVideoItem() }.getOrNull()
                                                     val isTrack = direct != null &&
                                                         item.browseId.isNullOrEmpty() &&
                                                         item.playlistId.isNullOrEmpty()
@@ -521,12 +516,12 @@ fun MusicScreen(
                                                     }
                                                 },
                                                 onOptions = {
-                                                    val direct = item.toVideoItem()
+                                                    val direct = runCatching { item.toVideoItem() }.getOrNull()
                                                     if (direct != null && item.browseId.isNullOrEmpty() && item.playlistId.isNullOrEmpty()) {
                                                         trackOptionsFor = direct
                                                     } else {
                                                         scope.launch {
-                                                            InnerTube.resolveMusicItem(item)?.let { trackOptionsFor = it }
+                                                            runCatching { InnerTube.resolveMusicItem(item) }.getOrNull()?.let { trackOptionsFor = it }
                                                         }
                                                     }
                                                 },
@@ -710,7 +705,7 @@ fun MusicTrackOptionsSheet(
                         .background(c.surfaceContainerHighest),
                 ) {
                     MusicSquareArt(
-                        modelUrl = highResMusicThumbnail(track.thumbnail) ?: sharpenFeedThumbnail(null, track.id),
+                        modelUrl = safeMusicThumb(track.thumbnail, track.id),
                         contentDescription = track.title,
                         sizePx = 160,
                         modifier = Modifier.fillMaxSize(),
@@ -847,7 +842,7 @@ private fun MusicShelfCard(
                 .background(c.surfaceContainerHighest),
         ) {
             MusicSquareArt(
-                modelUrl = highResMusicThumbnail(item.thumbnail),
+                modelUrl = safeMusicThumb(item.thumbnail, item.videoId),
                 contentDescription = item.title,
                 sizePx = 320,
                 modifier = Modifier.fillMaxSize(),
@@ -909,7 +904,7 @@ private fun MusicTrackSquareCard(
                 .background(c.surfaceContainerHighest),
         ) {
             MusicSquareArt(
-                modelUrl = highResMusicThumbnail(video.thumbnail) ?: sharpenFeedThumbnail(null, video.id),
+                modelUrl = safeMusicThumb(video.thumbnail, video.id),
                 contentDescription = video.title,
                 sizePx = 320,
                 modifier = Modifier.fillMaxSize(),
@@ -970,7 +965,7 @@ private fun DedicatedMusicSearchView(
     val keyboardController = LocalSoftwareKeyboardController.current
 
     LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
+        runCatching { focusRequester.requestFocus() }
     }
 
     Column(
@@ -1215,7 +1210,7 @@ private fun MusicSearchResultRow(
                 .background(c.surfaceContainerHighest),
         ) {
             MusicSquareArt(
-                modelUrl = video.thumbnail ?: sharpenFeedThumbnail(null, video.id),
+                modelUrl = safeMusicThumb(video.thumbnail, video.id),
                 contentDescription = video.title,
                 sizePx = 160,
                 modifier = Modifier.fillMaxSize(),
@@ -1291,10 +1286,7 @@ private fun MusicMixScreen(
     onOptions: (VideoItem) -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
-    val fallbackThumb = remember(item) {
-        highResMusicThumbnail(item.thumbnail)
-            ?: item.videoId?.takeIf { it.isNotBlank() }?.let { sharpenFeedThumbnail(null, it) }
-    }
+    val fallbackThumb = remember(item) { safeMusicThumb(item.thumbnail, item.videoId) }
     Box(
         Modifier
             .fillMaxSize()
@@ -1440,7 +1432,7 @@ private fun MusicMixSongRow(
                 .background(c.surfaceContainerHighest),
         ) {
             MusicSquareArt(
-                modelUrl = highResMusicThumbnail(song.thumbnail) ?: sharpenFeedThumbnail(null, song.id),
+                modelUrl = safeMusicThumb(song.thumbnail, song.id),
                 contentDescription = song.title,
                 sizePx = 150,
                 modifier = Modifier.fillMaxSize(),
