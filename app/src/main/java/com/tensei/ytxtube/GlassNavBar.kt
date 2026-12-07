@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -252,34 +253,38 @@ fun LiquidBottomTabs(
             )
         }
 
+        val rimBrush = remember(isLightTheme) {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = if (isLightTheme) 0.95f else 0.34f),
+                    Color.White.copy(alpha = if (isLightTheme) 0.35f else 0.08f),
+                )
+            )
+        }
+
         Box(
             Modifier
                 .graphicsLayer {
                     translationX = panelOffset
+                    val progress = dampedDragAnimation.pressProgress
+                    val scale = lerp(1f, 1f + 10f.dp.toPx() / size.width.coerceAtLeast(1f), progress)
+                    scaleX = scale
+                    scaleY = scale
                 }
                 .then(
                     if (glassSupported) {
-                        Modifier.drawBackdrop(
-                            backdrop = backdrop,
-                            shape = { Capsule() },
-                            effects = {
-                                blur(8f.dp.toPx())
-                                lens(10f.dp.toPx(), 12f.dp.toPx())
-                            },
-                            highlight = {
-                                Highlight.Default.copy(alpha = if (isLightTheme) 0.72f else 0.32f)
-                            },
-                            shadow = {
-                                Shadow(alpha = if (isLightTheme) 0.12f else 0.26f)
-                            },
-                            layerBlock = {
-                                val progress = dampedDragAnimation.pressProgress
-                                val scale = lerp(1f, 1f + 10f.dp.toPx() / size.width, progress)
-                                scaleX = scale
-                                scaleY = scale
-                            },
-                            onDrawSurface = { drawRect(containerColor) }
-                        )
+                        Modifier
+                            .shadow(if (isLightTheme) 6.dp else 10.dp, Capsule(), ambientColor = Color.Black.copy(alpha = 0.28f), spotColor = Color.Black.copy(alpha = 0.28f))
+                            .drawBackdrop(
+                                backdrop = backdrop,
+                                shape = { Capsule() },
+                                effects = {
+                                    blur(6.5f.dp.toPx())
+                                    lens(10f.dp.toPx(), 12f.dp.toPx())
+                                },
+                                onDrawSurface = { drawRect(containerColor) }
+                            )
+                            .border(1.dp, rimBrush, Capsule())
                     } else {
                         Modifier
                             .clip(Capsule())
@@ -316,7 +321,7 @@ fun LiquidBottomTabs(
                             shape = { Capsule() },
                             effects = {
                                 val progress = dampedDragAnimation.pressProgress
-                                if (progress < 0.999f) blur(8f.dp.toPx() * (1f - progress))
+                                if (progress < 0.999f) blur(7f.dp.toPx() * (1f - progress))
                                 lens(
                                     8f.dp.toPx() * progress,
                                     12f.dp.toPx() * progress,
