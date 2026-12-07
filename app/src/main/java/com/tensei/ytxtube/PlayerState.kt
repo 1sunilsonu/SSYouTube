@@ -162,6 +162,9 @@ class PlayerState(private val scope: CoroutineScope) {
     var decodedHeight by mutableStateOf<Int?>(null)
         private set
 
+    var playingFps by mutableStateOf<Int?>(null)
+        private set
+
     var expanded by mutableStateOf(false)
 
     var fullscreen by mutableStateOf(false)
@@ -295,6 +298,7 @@ class PlayerState(private val scope: CoroutineScope) {
         videoAspect = 16f / 9f
         aspectFromFrames = false
         decodedHeight = null
+        playingFps = null
         playingFormat = null
         loading = true
         sheet = null
@@ -699,8 +703,11 @@ class PlayerState(private val scope: CoroutineScope) {
         player.playWhenReady = playWhenReady
         val info = StreamCache.get(item.id) ?: return
         val picked = StreamSelection.pick(info)
+        val pickedFps = picked.playedFps?.takeIf { it > 30 }
+        playingFps = pickedFps
+        val fpsTag = pickedFps?.toString().orEmpty()
         details = details?.copy(
-            quality = picked.playedHeight?.let { "${it}p${if (picked.hdr) " HDR" else ""}" },
+            quality = picked.playedHeight?.let { "${it}p${fpsTag}${if (picked.hdr) " HDR" else ""}" },
         )
     }
 
@@ -1059,8 +1066,12 @@ class PlayerState(private val scope: CoroutineScope) {
             .filter { it.type == androidx.media3.common.C.TRACK_TYPE_VIDEO }
             .flatMap { g -> (0 until g.length).map { g.getTrackFormat(it) } }
         val format = formats.firstOrNull { it.height == height }
+        val resolvedFps = format?.frameRate?.takeIf { it > 30f }?.roundToInt()
+            ?: details?.fpsByHeight?.get(tier)?.takeIf { it > 30 }
+        playingFps = resolvedFps
+        val fpsSuffix = resolvedFps?.toString().orEmpty()
         if (format == null) {
-            playingFormat = "${tier}p"
+            playingFormat = "${tier}p${fpsSuffix}"
             return
         }
         run {
@@ -1081,7 +1092,7 @@ class PlayerState(private val scope: CoroutineScope) {
                     (codecText.split('.').getOrNull(3)?.take(2)?.toIntOrNull() ?: 0) >= 10)
             playingFormat = listOfNotNull(
                 auto,
-                "${labelTier}p",
+                "${labelTier}p${fpsSuffix}",
                 if (hdr) "HDR" else null,
                 codec,
                 format.id?.substringAfterLast(":")?.let { "itag $it" },
