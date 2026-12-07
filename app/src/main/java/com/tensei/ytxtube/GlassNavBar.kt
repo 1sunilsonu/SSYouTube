@@ -263,7 +263,7 @@ fun LiquidBottomTabs(
                             backdrop = backdrop,
                             shape = { Capsule() },
                             effects = {
-                                blur(10f.dp.toPx())
+                                blur(8f.dp.toPx())
                                 lens(10f.dp.toPx(), 12f.dp.toPx())
                             },
                             highlight = {
@@ -295,6 +295,7 @@ fun LiquidBottomTabs(
                 .height(62f.dp)
                 .fillMaxWidth()
         )
+        val isDraggingPill = dampedDragAnimation.pressProgress > 0.01f
         Box(
             Modifier
                 .padding(horizontal = 4f.dp)
@@ -302,15 +303,20 @@ fun LiquidBottomTabs(
                     translationX =
                         if (isLtr) dampedDragAnimation.value * tabWidth + panelOffset
                         else size.width - (dampedDragAnimation.value + 1f) * tabWidth + panelOffset
+                    scaleX = dampedDragAnimation.scaleX
+                    scaleY = dampedDragAnimation.scaleY
+                    val velocity = dampedDragAnimation.velocity / 10f
+                    scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
+                    scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
                 }
                 .then(
-                    if (glassSupported) {
+                    if (glassSupported && isDraggingPill) {
                         Modifier.drawBackdrop(
                             backdrop = backdrop,
                             shape = { Capsule() },
                             effects = {
                                 val progress = dampedDragAnimation.pressProgress
-                                if (progress < 0.999f) blur(9f.dp.toPx() * (1f - progress))
+                                if (progress < 0.999f) blur(8f.dp.toPx() * (1f - progress))
                                 lens(
                                     8f.dp.toPx() * progress,
                                     12f.dp.toPx() * progress,
@@ -332,13 +338,6 @@ fun LiquidBottomTabs(
                                     alpha = progress * 0.8f
                                 )
                             },
-                            layerBlock = {
-                                scaleX = dampedDragAnimation.scaleX
-                                scaleY = dampedDragAnimation.scaleY
-                                val velocity = dampedDragAnimation.velocity / 10f
-                                scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
-                                scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
-                            },
                             onDrawSurface = {
                                 val progress = dampedDragAnimation.pressProgress
                                 drawRect(
@@ -352,6 +351,19 @@ fun LiquidBottomTabs(
                                 )
                             }
                         )
+                    } else if (glassSupported) {
+                        Modifier
+                            .shadow(if (isLightTheme) 3.dp else 2.dp, Capsule())
+                            .clip(Capsule())
+                            .background(
+                                if (isLightTheme) Color.White.copy(alpha = 0.88f)
+                                else Color.White.copy(alpha = 0.14f)
+                            )
+                            .border(
+                                0.75.dp,
+                                if (isLightTheme) Color.White else Color.White.copy(alpha = 0.28f),
+                                Capsule()
+                            )
                     } else {
                         Modifier
                             .clip(Capsule())
@@ -595,7 +607,7 @@ fun LiquidGlassSliderTabs(
                             backdrop = backdrop,
                             shape = { Capsule() },
                             effects = {
-                                blur(9f.dp.toPx())
+                                blur(8f.dp.toPx())
                                 lens(8f.dp.toPx(), 10f.dp.toPx())
                             },
                             highlight = {
@@ -619,6 +631,7 @@ fun LiquidGlassSliderTabs(
         )
 
         val pillHeight = (height - 6.dp).coerceAtLeast(24.dp)
+        val isDraggingSliderPill = dampedDragAnimation.pressProgress > 0.01f
         Box(
             Modifier
                 .padding(horizontal = 3.dp)
@@ -626,15 +639,20 @@ fun LiquidGlassSliderTabs(
                     translationX =
                         if (isLtr) dampedDragAnimation.value * tabWidth + panelOffset
                         else size.width - (dampedDragAnimation.value + 1f) * tabWidth + panelOffset
+                    scaleX = dampedDragAnimation.scaleX
+                    scaleY = dampedDragAnimation.scaleY
+                    val velocity = dampedDragAnimation.velocity / 10f
+                    scaleX /= 1f - (velocity * 0.65f).fastCoerceIn(-0.18f, 0.18f)
+                    scaleY *= 1f - (velocity * 0.22f).fastCoerceIn(-0.18f, 0.18f)
                 }
                 .then(
-                    if (glassSupported && backdrop != null) {
+                    if (glassSupported && backdrop != null && isDraggingSliderPill) {
                         Modifier.drawBackdrop(
                             backdrop = backdrop,
                             shape = { Capsule() },
                             effects = {
                                 val progress = dampedDragAnimation.pressProgress
-                                if (progress < 0.999f) blur(8f.dp.toPx() * (1f - progress))
+                                if (progress < 0.999f) blur(7f.dp.toPx() * (1f - progress))
                                 lens(
                                     7f.dp.toPx() * progress,
                                     10f.dp.toPx() * progress,
@@ -646,13 +664,6 @@ fun LiquidGlassSliderTabs(
                             },
                             shadow = {
                                 Shadow(alpha = if (isLightTheme) 0.12f else 0.26f)
-                            },
-                            layerBlock = {
-                                scaleX = dampedDragAnimation.scaleX
-                                scaleY = dampedDragAnimation.scaleY
-                                val velocity = dampedDragAnimation.velocity / 10f
-                                scaleX /= 1f - (velocity * 0.65f).fastCoerceIn(-0.18f, 0.18f)
-                                scaleY *= 1f - (velocity * 0.22f).fastCoerceIn(-0.18f, 0.18f)
                             },
                             onDrawSurface = { drawRect(pillColor) }
                         )
