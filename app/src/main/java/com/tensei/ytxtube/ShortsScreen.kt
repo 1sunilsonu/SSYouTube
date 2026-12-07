@@ -120,6 +120,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.schabi.newpipe.extractor.stream.Stream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import kotlin.math.absoluteValue
@@ -139,23 +140,63 @@ private class ShortsFeedState(
         private set
     private var next: String? = null
     private var loaded = false
+    private var fallbackCursor = 0
 
     private val seen = HashSet<String>()
+
+    private val fallbackShortsQueries = listOf(
+        "trending shorts india #shorts",
+        "viral shorts video #shorts",
+        "hindi song status shorts #shorts",
+        "comedy shorts viral india #shorts",
+        "new bollywood shorts #shorts",
+        "cricket shorts viral #shorts",
+        "dj remix shorts #shorts",
+        "amazing facts shorts hindi #shorts",
+    )
+
+    private suspend fun fetchFallbackShorts(exclude: Set<String>): List<VideoItem> {
+        val collected = LinkedHashMap<String, VideoItem>()
+        repeat(2) {
+            val q = fallbackShortsQueries[fallbackCursor % fallbackShortsQueries.size]
+            fallbackCursor++
+            val page = withTimeoutOrNull(4_000L) {
+                runCatching { YouTube.searchPage(q, null) }.getOrNull()
+            }
+            val raw = page?.videos.orEmpty()
+            val shortOnly = raw.filter { it.durationSec in 1..75 || it.durationSec <= 0 }
+            val candidates = if (shortOnly.isNotEmpty()) shortOnly else raw
+            for (v in candidates) {
+                if (v.id !in exclude) {
+                    collected.putIfAbsent(v.id, v)
+                }
+            }
+            if (collected.size >= 8) return@repeat
+        }
+        return collected.values.toList().shuffled()
+    }
 
     fun load(ctx: Context? = null) {
         if (loading || loaded) return
         loading = true
         error = null
         scope.launch {
-            runCatching { InnerTube.shorts(null, seen) }
-                .onSuccess { page ->
-                    videos = merge(page.videos)
-                    seen += videos.map { it.id }
-                    next = page.next
-                    loaded = true
-                    if (videos.isEmpty()) error = "No Shorts found for this account."
-                }
-                .onFailure { error = YouTube.friendlyError(it) }
+            val primary = runCatching { InnerTube.shorts(null, seen) }.getOrNull()
+            val items = if (!primary?.videos.isNullOrEmpty()) {
+                primary!!.videos
+            } else {
+                fetchFallbackShorts(seen)
+            }
+            val merged = merge(items)
+            if (merged.isNotEmpty()) {
+                videos = merged
+                seen += merged.map { it.id }
+                next = primary?.next ?: "fallback_shorts:$fallbackCursor"
+                loaded = true
+                error = null
+            } else {
+                error = "No Shorts available right now."
+            }
             loading = false
         }
     }
@@ -165,14 +206,18 @@ private class ShortsFeedState(
         refreshing = true
         error = null
         scope.launch {
-            val token = next
+            val token = next?.takeUnless { it.startsWith("fallback_shorts:") }
             val page = runCatching { InnerTube.newShorts(seen, token) }.getOrNull()
-            if (page != null && page.videos.isNotEmpty()) {
-                val fresh = page.videos.filter { it.id !in seen }
-                val list = if (fresh.isNotEmpty()) fresh else page.videos
+            val primaryFresh = page?.videos?.filter { it.id !in seen }.orEmpty()
+            val list = when {
+                primaryFresh.isNotEmpty() -> primaryFresh
+                !page?.videos.isNullOrEmpty() -> page!!.videos
+                else -> fetchFallbackShorts(seen)
+            }
+            if (list.isNotEmpty()) {
                 videos = list
                 seen += list.map { it.id }
-                next = page.next ?: token
+                next = page?.next ?: "fallback_shorts:$fallbackCursor"
                 loaded = true
                 error = null
             } else {
@@ -193,17 +238,18 @@ private class ShortsFeedState(
         if (loading) return
         loading = true
         scope.launch {
-            val token = next
-            runCatching { InnerTube.shorts(token, seen) }
-                .onSuccess { page ->
-                    val known = videos.mapTo(HashSet()) { it.id }
-                    val newItems = page.videos.filter { known.add(it.id) }
-                    if (newItems.isNotEmpty()) {
-                        videos = videos + newItems
-                        seen += newItems.map { it.id }
-                    }
-                    next = page.next ?: "anon_shorts:${(videos.size / 10) % 9}:start"
-                }
+            val token = next?.takeUnless { it.startsWith("fallback_shorts:") }
+            val page = runCatching { InnerTube.shorts(token, seen) }.getOrNull()
+            val known = videos.mapTo(HashSet()) { it.id }
+            var newItems = page?.videos?.filter { known.add(it.id) }.orEmpty()
+            if (newItems.isEmpty()) {
+                newItems = fetchFallbackShorts(known)
+            }
+            if (newItems.isNotEmpty()) {
+                videos = videos + newItems
+                seen += newItems.map { it.id }
+            }
+            next = page?.next ?: "fallback_shorts:$fallbackCursor"
             loading = false
         }
     }
@@ -262,9 +308,6 @@ fun ShortsScreen(
         }
     }
 
-    // One shared preload manager and player: the next Short is prepared inside the
-    // manager, and the wrapped source is handed to the player so a swipe starts on
-    // samples that are already buffered instead of rebuilding the source.
     val preload = remember { ShortsPreloader(context) }
     val exo = preload.player
     DisposableEffect(Unit) {
@@ -339,8 +382,6 @@ fun ShortsScreen(
     var scrubPosition by remember { mutableLongStateOf(0L) }
 
     fun togglePlayback() {
-        // While the player is buffering, a tap should keep playback wanted
-        // instead of turning playWhenReady off and creating the old dead pause.
         if (exo.playWhenReady && exo.playbackState == Player.STATE_READY) {
             exo.pause()
         } else {
@@ -360,9 +401,6 @@ fun ShortsScreen(
 
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
-            // The pause/play overlay follows playWhenReady, not isPlaying. While
-            // ExoPlayer is buffering isPlaying is false even though playback is
-            // wanted, which used to show a dead pause button that could not resume.
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 playing = playWhenReady
             }
@@ -385,8 +423,6 @@ fun ShortsScreen(
             }
 
             override fun onTracksChanged(tracks: Tracks) {
-                // The player now owns the period, so the preload manager can drop
-                // its reference without clearing the samples the player is using.
                 if (tracks.groups.isNotEmpty()) {
                     preload.releaseAdoptedIfCurrent(exo.currentMediaItem?.mediaId)
                 }
@@ -430,7 +466,6 @@ fun ShortsScreen(
             if (current?.id == currentId) dislikes = count
         }
 
-        // Fast-path: if already cached/preloaded, attach MediaSource immediately without thread-hop delay
         val fastCached = StreamCache.get(currentId)
         val loaded = fastCached ?: withContext(Dispatchers.IO) {
             runCatching { StreamCache.getOrLoad(currentId) }.getOrNull()
@@ -460,9 +495,6 @@ fun ShortsScreen(
         }
     }
 
-    // Resolve several Shorts ahead while this one plays and hand them to Media3's
-    // preload manager. It buffers the first seconds of each source in rank order;
-    // a swipe then adopts that wrapped source instead of rebuilding it.
     LaunchedEffect(feed.videos, page) {
         val upcoming = feed.videos.drop(page + 1).take(5)
         val keep = upcoming.mapTo(HashSet()) { it.id }
@@ -471,7 +503,6 @@ fun ShortsScreen(
         preload.keepOnly(keep)
         if (upcoming.isEmpty()) return@LaunchedEffect
 
-        // Parallel speculative prefetch on 4-thread pool (never cancels SessionWarmup)
         StreamCache.prefetchAll(upcoming.map { it.id })
         upcoming.forEachIndexed { index, item ->
             if (preload.has(item.id)) return@forEachIndexed
@@ -593,8 +624,6 @@ fun ShortsScreen(
                         )
                         .background(Color.Black),
                 ) {
-                    // Everything the glass samples lives in this layer. The buttons are drawn
-                    // outside it so a backdrop can never contain the surface that samples it.
                     Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
                         if (index == page && playError == null) {
                             ShortsVideo(exo, Modifier.fillMaxSize())
@@ -1287,12 +1316,6 @@ private fun ShortsVideo(player: ExoPlayer, modifier: Modifier = Modifier) {
     }
 }
 
-/**
- * Owns the Shorts player and Media3's preload manager. Both come from one builder so
- * they share the playback looper, renderer capabilities, bandwidth meter and load
- * control; that is what lets [PreloadMediaSource] hand a prepared period straight to
- * the player on a swipe.
- */
 @OptIn(UnstableApi::class)
 private class ShortsPreloader(context: Context) {
     private val loadControl = DefaultLoadControl.Builder()
@@ -1335,7 +1358,6 @@ private class ShortsPreloader(context: Context) {
         videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
         repeatMode = Player.REPEAT_MODE_ONE
         playWhenReady = true
-        // MeeTube keep-codec optimization: reuse flushed hardware decoders across Shorts swipes
         setForegroundMode(true)
     }
 
@@ -1355,10 +1377,6 @@ private class ShortsPreloader(context: Context) {
         })
     }
 
-    /**
-     * The preload manager keys its holders by the wrapped [PreloadMediaSource], not by
-     * the source handed to [DefaultPreloadManager.add], so always remove the wrapper.
-     */
     private fun removeInternal(id: String) {
         val prepared = wrapped.remove(id)
         val raw = owned.remove(id)
@@ -1383,7 +1401,6 @@ private class ShortsPreloader(context: Context) {
         }
     }
 
-    /** Returns the prepared wrapper for [id], or null when it was never offered. */
     fun take(id: String): MediaSource? {
         if (released) return null
         releaseAdopted()
@@ -1397,7 +1414,6 @@ private class ShortsPreloader(context: Context) {
         return source
     }
 
-    /** Called once the foreground player owns the period and its tracks are selected. */
     fun releaseAdoptedIfCurrent(mediaId: String?) {
         if (mediaId != null && mediaId == adoptedId) releaseAdopted()
     }
@@ -1410,7 +1426,6 @@ private class ShortsPreloader(context: Context) {
         if (source != null) runCatching { manager.remove(source) }
     }
 
-    /** Drops preloads for pages that are no longer close to the current one. */
     fun keepOnly(ids: Set<String>) {
         if (released) return
         (owned.keys + wrapped.keys).toSet()
