@@ -83,6 +83,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 fun isMusicTrack(video: VideoItem): Boolean {
     val t = video.title.lowercase()
@@ -137,6 +138,7 @@ private fun MusicSquareArt(
 @Stable
 class MusicFeedState(private val scope: CoroutineScope) {
     var shelves by mutableStateOf<List<MusicShelf>>(emptyList())
+    var fallbackShelves by mutableStateOf<List<Pair<String, List<VideoItem>>>>(emptyList())
     var recentPlays by mutableStateOf<List<VideoItem>>(emptyList())
     var likedTracks by mutableStateOf<List<VideoItem>>(emptyList())
     var loading by mutableStateOf(false)
@@ -161,12 +163,16 @@ class MusicFeedState(private val scope: CoroutineScope) {
                     val signedIn = Account.signedIn
 
                     val homeDeferred = async {
-                        runCatching { InnerTube.musicHome() }.getOrDefault(emptyList())
+                        withTimeoutOrNull(5_000L) {
+                            runCatching { InnerTube.musicHome() }.getOrDefault(emptyList())
+                        }.orEmpty()
                     }
 
                     val historyDeferred = async {
                         val network = if (signedIn) {
-                            runCatching { InnerTube.musicHistory() }.getOrDefault(emptyList())
+                            withTimeoutOrNull(4_000L) {
+                                runCatching { InnerTube.musicHistory() }.getOrDefault(emptyList())
+                            }.orEmpty()
                         } else emptyList()
                         val local = lib.history.videos.filter { isMusicTrack(it) }
                         (RecentMusic.items + network + local)
@@ -181,9 +187,11 @@ class MusicFeedState(private val scope: CoroutineScope) {
 
                     val likedDeferred = async {
                         if (signedIn) {
-                            runCatching { InnerTube.musicLiked() }.getOrDefault(emptyList()).map {
-                                it.copy(thumbnail = highResMusicThumbnail(it.thumbnail) ?: sharpenFeedThumbnail(null, it.id))
-                            }
+                            withTimeoutOrNull(4_000L) {
+                                runCatching { InnerTube.musicLiked() }.getOrDefault(emptyList()).map {
+                                    it.copy(thumbnail = highResMusicThumbnail(it.thumbnail) ?: sharpenFeedThumbnail(null, it.id))
+                                }
+                            }.orEmpty()
                         } else emptyList()
                     }
 
@@ -191,7 +199,35 @@ class MusicFeedState(private val scope: CoroutineScope) {
                     val fetchedHistory = historyDeferred.await()
                     val fetchedLiked = likedDeferred.await()
 
+                    val builtFallbacks = if (fetchedShelves.isEmpty()) {
+                        val queries = listOf(
+                            "Trending Songs India" to "trending hindi songs official audio",
+                            "Bollywood Hits" to "latest bollywood songs official",
+                            "Punjabi & Party Hits" to "new punjabi songs official",
+                            "Romantic Melodies" to "arijit singh romantic songs",
+                        )
+                        queries.map { (title, q) ->
+                            async {
+                                val tracks = withTimeoutOrNull(4_500L) {
+                                    runCatching { YouTube.searchMusic(q) }.getOrDefault(emptyList())
+                                }.orEmpty()
+                                    .distinctBy { it.id }
+                                    .take(12)
+                                    .map { v ->
+                                        v.copy(
+                                            thumbnail = highResMusicThumbnail(v.thumbnail)
+                                                ?: sharpenFeedThumbnail(null, v.id),
+                                        )
+                                    }
+                                title to tracks
+                            }
+                        }.map { it.await() }.filter { it.second.isNotEmpty() }
+                    } else {
+                        emptyList()
+                    }
+
                     shelves = fetchedShelves
+                    fallbackShelves = builtFallbacks
                     recentPlays = fetchedHistory
                     likedTracks = fetchedLiked
                 }
@@ -227,7 +263,13 @@ fun MusicScreen(
         }
     }
 
-    LaunchedEffect(state.loading, state.recentPlays.size, state.likedTracks.size, state.shelves.size) {
+    LaunchedEffect(
+        state.loading,
+        state.recentPlays.size,
+        state.likedTracks.size,
+        state.shelves.size,
+        state.fallbackShelves.size,
+    ) {
         if (!state.loading) listState.scrollToItem(0, 0)
     }
     val context = LocalContext.current
@@ -250,10 +292,20 @@ fun MusicScreen(
         mixError = null
         mixLoading = true
         scope.launch {
-            runCatching { InnerTube.musicItemSongs(item) }
-                .onSuccess { if (mix == item) mixSongs = it.distinctBy { s -> s.id } }
-                .onFailure { if (mix == item) mixError = YouTube.friendlyError(it) }
-            if (mix == item) mixLoading = false
+            val primary = runCatching { InnerTube.musicItemSongs(item) }.getOrDefault(emptyList())
+            val resolved = if (primary.isNotEmpty()) {
+                primary
+            } else {
+                val query = listOf(item.title, item.subtitle).filter { it.isNotBlank() }.joinToString(" ")
+                runCatching { YouTube.searchMusic(query) }.getOrDefault(emptyList())
+            }
+            if (mix == item) {
+                mixSongs = resolved.distinctBy { s -> s.id }.map { s ->
+                    s.copy(thumbnail = highResMusicThumbnail(s.thumbnail) ?: sharpenFeedThumbnail(null, s.id))
+                }
+                if (mixSongs.isEmpty()) mixError = "Couldn't load songs for this mix."
+                mixLoading = false
+            }
         }
     }
 
@@ -345,14 +397,18 @@ fun MusicScreen(
                 contentPadding = contentPadding,
             )
         } else {
-            // Simple Column layout avoids nested layerBackdrop crash and eliminates per-frame backdrop capture
             Column(Modifier.fillMaxSize()) {
                 MusicScreenHeader(
                     onSearch = { isSearching = true },
                     onAccount = onAccount,
                 )
+                val allEmpty = state.shelves.isEmpty() &&
+                    state.fallbackShelves.isEmpty() &&
+                    state.recentPlays.isEmpty() &&
+                    state.likedTracks.isEmpty()
+
                 when {
-                    state.loading && state.shelves.isEmpty() && state.recentPlays.isEmpty() -> {
+                    state.loading && allEmpty -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -365,7 +421,7 @@ fun MusicScreen(
                             )
                         }
                     }
-                    state.error != null && state.shelves.isEmpty() && state.recentPlays.isEmpty() -> {
+                    allEmpty -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -374,7 +430,7 @@ fun MusicScreen(
                             EmptyState(
                                 icon = Icons.Rounded.MusicNote,
                                 title = "Couldn't load YouTube Music",
-                                body = state.error ?: "Unable to connect to music servers.",
+                                body = state.error ?: "Unable to load music tracks right now.",
                                 action = { PillButton("Retry", onClick = { state.loadAll(lib) }) },
                             )
                         }
@@ -474,6 +530,29 @@ fun MusicScreen(
                                                         }
                                                     }
                                                 },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            itemsIndexed(state.fallbackShelves, key = { idx, pair -> "fb_shelf_${idx}_${pair.first}" }) { _, (title, tracks) ->
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    MusicSectionHeader(
+                                        title = title,
+                                        subtitle = "Popular tracks on YTX Music",
+                                        icon = Icons.Rounded.PlayArrow,
+                                    )
+                                    LazyRow(
+                                        contentPadding = PaddingValues(horizontal = 16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                        modifier = Modifier.padding(top = 10.dp),
+                                    ) {
+                                        itemsIndexed(tracks, key = { tIdx, video -> "fb_track_${tIdx}_${video.id}" }) { index, video ->
+                                            MusicTrackSquareCard(
+                                                video = video,
+                                                onClick = { onOpenQueue(tracks, index) },
+                                                onOptions = { trackOptionsFor = video },
                                             )
                                         }
                                     }
