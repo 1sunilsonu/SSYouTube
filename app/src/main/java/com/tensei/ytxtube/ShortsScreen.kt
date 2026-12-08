@@ -159,16 +159,16 @@ private class ShortsFeedState(
 
     private val seen = HashSet<String>()
 
-    private val curatedShortsQueries = listOf(
-        "trending shorts india",
+    private val curatedViralQueries = listOf(
+        "viral shorts india trending",
         "bollywood song shorts official",
-        "arijit singh shorts",
+        "arijit singh shorts status",
         "punjabi song shorts official",
-        "cricket highlights shorts india",
+        "cricket viral shorts india",
         "stand up comedy shorts india",
         "rajasthani song shorts",
-        "indian street food shorts",
-        "tech shorts hindi",
+        "indian viral comedy shorts",
+        "hindi romantic song shorts",
         "south movie scene shorts hindi",
     )
 
@@ -177,8 +177,8 @@ private class ShortsFeedState(
         val lower = v.title.lowercase()
         val hasSpamTags = "#viralshorts" in lower || "#viralvideo" in lower || "#youtubeshorts" in lower
         if (hashtags >= 4) return true
-        if (hasSpamTags && v.views in 0..10_000L) return true
-        if (v.views in 0..500L) return true
+        if (hasSpamTags && v.views in 0..15_000L) return true
+        if (v.views in 0..1_000L) return true
         return false
     }
 
@@ -254,8 +254,8 @@ private class ShortsFeedState(
             if (topic.isNotBlank()) "$topic shorts" else null
         } else null
 
-        val curated1 = curatedShortsQueries[batchCursor % curatedShortsQueries.size]
-        val curated2 = curatedShortsQueries[(batchCursor + 4) % curatedShortsQueries.size]
+        val curated1 = curatedViralQueries[batchCursor % curatedViralQueries.size]
+        val curated2 = curatedViralQueries[(batchCursor + 4) % curatedViralQueries.size]
         val tokenSnapshot = innerTubeToken
         val seedSnapshot = lastSeedId
         batchCursor++
@@ -420,7 +420,6 @@ fun ShortsScreen(
     LaunchedEffect(feed) { feed.load(context) }
 
     val pager = rememberPagerState(pageCount = { feed.videos.size })
-    // Use currentPage for instant playback trigger as soon as user swipes
     val page = if (feed.videos.isEmpty()) 0 else pager.currentPage.coerceIn(0, feed.videos.lastIndex)
     val current = feed.videos.getOrNull(page)
 
@@ -501,7 +500,6 @@ fun ShortsScreen(
     val comments = remember { CommentsState(scope) }
     var commentsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(commentsOpen) { onCommentsOpenChange(commentsOpen) }
-    var downloadOpen by remember { mutableStateOf(false) }
     var overlayWasPlaying by remember { mutableStateOf(false) }
     var scrubbing by remember { mutableStateOf(false) }
     var scrubPosition by remember { mutableLongStateOf(0L) }
@@ -538,6 +536,51 @@ fun ShortsScreen(
             val target = if (next) LikeStatus.Like else LikeStatus.None
             scope.launch {
                 runCatching { InnerTube.setLike(item.id, target) }
+            }
+        }
+    }
+
+    fun startSafeShortDownload(item: VideoItem) {
+        Toast.makeText(context, "Starting Short download...", Toast.LENGTH_SHORT).show()
+        scope.launch(Dispatchers.IO) {
+            val loadedInfo = info ?: StreamCache.get(item.id) ?: runCatching {
+                StreamCache.getOrLoad(item.id)
+            }.getOrNull()
+            val streamUrl = loadedInfo?.videoStreams
+                ?.filter { it.isUrl && !it.content.isNullOrBlank() }
+                ?.maxByOrNull { it.height }
+                ?.content
+                ?: loadedInfo?.videoOnlyStreams
+                    ?.filter { it.isUrl && !it.content.isNullOrBlank() }
+                    ?.maxByOrNull { it.height }
+                    ?.content
+
+            withContext(Dispatchers.Main) {
+                if (streamUrl.isNullOrBlank()) {
+                    Toast.makeText(context, "Download link unavailable for this Short.", Toast.LENGTH_SHORT).show()
+                    return@withContext
+                }
+                runCatching {
+                    val safeTitle = (loadedInfo?.name ?: item.title)
+                        .replace(Regex("[^a-zA-Z0-9._ -]"), "")
+                        .trim()
+                        .ifBlank { "Short_${item.id}" }
+                        .take(45)
+                    val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
+                    val req = android.app.DownloadManager.Request(android.net.Uri.parse(streamUrl))
+                        .setTitle(safeTitle)
+                        .setDescription("Downloading Short")
+                        .addRequestHeader("User-Agent", Net.USER_AGENT)
+                        .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                        .setDestinationInExternalPublicDir(
+                            android.os.Environment.DIRECTORY_DOWNLOADS,
+                            "$safeTitle.mp4"
+                        )
+                    dm.enqueue(req)
+                    Toast.makeText(context, "Downloading to Downloads/$safeTitle.mp4", Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    Toast.makeText(context, "Couldn't start download.", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -626,7 +669,6 @@ fun ShortsScreen(
         subscribed = false
         doubleTapHeartVisible = false
         commentsOpen = false
-        downloadOpen = false
         scrubbing = false
 
         if (preloadedSource != null) {
@@ -661,7 +703,6 @@ fun ShortsScreen(
             exo.playWhenReady = active
         }
 
-        // Defer secondary metadata & history writes so first frame renders with zero contention
         launch(Dispatchers.IO) {
             delay(350L)
             if (current?.id != currentId) return@launch
@@ -749,7 +790,6 @@ fun ShortsScreen(
                 }
             }
         } else {
-            // Single persistent hardware TextureView layer — never recreated on swipe for ultra-smooth scrolling
             Box(
                 Modifier
                     .fillMaxSize()
@@ -834,7 +874,6 @@ fun ShortsScreen(
                             else Modifier,
                         ),
                 ) {
-                    // Show crisp full-bleed thumbnail on adjacent pages & until first frame renders on active page
                     val showThumbnail = !isCurrentPage || !firstFrameRendered || playError != null
                     if (showThumbnail) {
                         val ratio = if (isCurrentPage && activeVideoSize.width > 0 && activeVideoSize.height > 0) {
@@ -842,8 +881,8 @@ fun ShortsScreen(
                         } else {
                             9f / 16f
                         }
-                        val isWide = ratio > 1.25f
-                        if (isWide) {
+                        val isVertical = ratio <= 0.85f
+                        if (!isVertical) {
                             AsyncImage(
                                 model = item.thumbnail ?: feedThumbnailUrl(item.id),
                                 contentDescription = null,
@@ -857,7 +896,7 @@ fun ShortsScreen(
                         AsyncImage(
                             model = item.thumbnail ?: feedThumbnailUrl(item.id),
                             contentDescription = null,
-                            contentScale = if (isWide) ContentScale.Fit else ContentScale.Crop,
+                            contentScale = if (isVertical) ContentScale.Crop else ContentScale.Fit,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -1081,9 +1120,7 @@ fun ShortsScreen(
                                 commentsOpen = true
                             },
                             onDownload = {
-                                if (!isCurrentPage) return@ShortsRail
-                                pauseForOverlay()
-                                downloadOpen = true
+                                if (isCurrentPage) startSafeShortDownload(item)
                             },
                             backdrop = if (isCurrentPage) sharedBackdrop else null,
                             glass = glass,
@@ -1239,21 +1276,6 @@ fun ShortsScreen(
                 creatorAvatar = info?.uploaderAvatars?.maxByOrNull { it.width }?.url,
                 creatorName = info?.uploaderName.orEmpty(),
             )
-        }
-
-        if (downloadOpen) {
-            current?.let { short ->
-                DownloadQualitySheet(
-                    video = short,
-                    onDownloadStarted = { message ->
-                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                    },
-                    onDismiss = {
-                        downloadOpen = false
-                        resumeAfterOverlayPanel()
-                    },
-                )
-            }
         }
     }
 }
@@ -1538,17 +1560,18 @@ private fun PersistentShortsSurface(
             9f / 16f
         }
         val containerRatio = if (maxHeight.value > 0f) maxWidth / maxHeight else ratio
-        val isVerticalOrSquare = ratio <= 1.25f
+        val isVertical = ratio <= 0.85f
 
-        val videoWidth = if (isVerticalOrSquare) {
+        // Vertical Shorts fill edge-to-edge without stretching; square/landscape Shorts preserve natural aspect ratio
+        val videoWidth = if (isVertical) {
             if (ratio <= containerRatio) maxWidth else maxHeight * ratio
         } else {
-            (maxHeight * 0.78f) * ratio
+            if (ratio >= containerRatio) maxWidth else maxHeight * ratio
         }
-        val videoHeight = if (isVerticalOrSquare) {
+        val videoHeight = if (isVertical) {
             if (ratio <= containerRatio) maxWidth / ratio else maxHeight
         } else {
-            maxHeight * 0.78f
+            if (ratio >= containerRatio) maxWidth / ratio else maxHeight
         }
 
         AndroidView(
@@ -1558,7 +1581,9 @@ private fun PersistentShortsSurface(
                 }
             },
             modifier = Modifier.size(videoWidth, videoHeight),
-            update = { },
+            update = { view ->
+                view.requestLayout()
+            },
             onRelease = { view -> runCatching { player.clearVideoTextureView(view) } },
         )
     }
@@ -1603,7 +1628,7 @@ private class ShortsPreloader(context: Context) {
     val player: ExoPlayer = builder.buildExoPlayer(
         ExoPlayer.Builder(context).setBandwidthMeter(PlaybackBandwidth.get()),
     ).apply {
-        videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+        videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
         repeatMode = Player.REPEAT_MODE_ONE
         playWhenReady = true
         setForegroundMode(true)
