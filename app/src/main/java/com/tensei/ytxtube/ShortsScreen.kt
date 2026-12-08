@@ -420,7 +420,8 @@ fun ShortsScreen(
     LaunchedEffect(feed) { feed.load(context) }
 
     val pager = rememberPagerState(pageCount = { feed.videos.size })
-    val page = if (feed.videos.isEmpty()) 0 else pager.settledPage.coerceIn(0, feed.videos.lastIndex)
+    // Use currentPage for instant playback trigger as soon as user swipes
+    val page = if (feed.videos.isEmpty()) 0 else pager.currentPage.coerceIn(0, feed.videos.lastIndex)
     val current = feed.videos.getOrNull(page)
 
     LaunchedEffect(page, feed.videos.size) {
@@ -484,6 +485,8 @@ fun ShortsScreen(
     var playing by remember { mutableStateOf(true) }
     var buffering by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
+    var firstFrameRendered by remember { mutableStateOf(false) }
+    var activeVideoSize by remember { mutableStateOf(VideoSize(0, 0)) }
     var muted by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
@@ -567,6 +570,17 @@ fun ShortsScreen(
                 }
             }
 
+            override fun onRenderedFirstFrame() {
+                firstFrameRendered = true
+                loading = false
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    activeVideoSize = videoSize
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 loading = false
                 playError = error.message ?: "Playback failed."
@@ -585,7 +599,7 @@ fun ShortsScreen(
         while (true) {
             position = exo.currentPosition.coerceAtLeast(0L)
             duration = exo.duration.takeIf { it > 0 } ?: 0L
-            delay(200)
+            delay(250)
         }
     }
 
@@ -593,11 +607,11 @@ fun ShortsScreen(
     LaunchedEffect(currentId) {
         if (currentId == null) return@LaunchedEffect
         SessionWarmup.onPlaybackRequested()
-        SeenShorts.markSeen(context, currentId)
-        current?.let { runCatching { UserTasteStore.recordWatch(it) } }
 
         val preloadedSource = preload.take(currentId)
         val fastCached = StreamCache.get(currentId)
+        firstFrameRendered = false
+        activeVideoSize = VideoSize(0, 0)
         loading = preloadedSource == null && fastCached == null
         info = fastCached
         playError = null
@@ -614,11 +628,6 @@ fun ShortsScreen(
         commentsOpen = false
         downloadOpen = false
         scrubbing = false
-
-        launch {
-            val count = withContext(Dispatchers.IO) { fetchDislikeCount(currentId) }
-            if (current?.id == currentId) dislikes = count
-        }
 
         if (preloadedSource != null) {
             exo.setMediaSource(preloadedSource)
@@ -652,12 +661,25 @@ fun ShortsScreen(
             exo.playWhenReady = active
         }
 
-        if (Account.signedIn) {
-            runCatching { InnerTube.videoState(currentId) }.getOrNull()?.let { st ->
-                if (current?.id == currentId) {
-                    liked = st.like == LikeStatus.Like
-                    disliked = st.like == LikeStatus.Dislike
-                    subscribed = st.subscribed == true
+        // Defer secondary metadata & history writes so first frame renders with zero contention
+        launch(Dispatchers.IO) {
+            delay(350L)
+            if (current?.id != currentId) return@launch
+            SeenShorts.markSeen(context, currentId)
+            current?.let { runCatching { UserTasteStore.recordWatch(it) } }
+            val count = fetchDislikeCount(currentId)
+            if (current?.id == currentId) {
+                withContext(Dispatchers.Main) { dislikes = count }
+            }
+            if (Account.signedIn) {
+                runCatching { InnerTube.videoState(currentId) }.getOrNull()?.let { st ->
+                    if (current?.id == currentId) {
+                        withContext(Dispatchers.Main) {
+                            liked = st.like == LikeStatus.Like
+                            disliked = st.like == LikeStatus.Dislike
+                            subscribed = st.subscribed == true
+                        }
+                    }
                 }
             }
         }
@@ -707,6 +729,7 @@ fun ShortsScreen(
     }
 
     val glassTint = glassOverlayFill(0.5f)
+    val sharedBackdrop = rememberLayerBackdrop()
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (feed.videos.isEmpty()) {
@@ -726,6 +749,24 @@ fun ShortsScreen(
                 }
             }
         } else {
+            // Single persistent hardware TextureView layer — never recreated on swipe for ultra-smooth scrolling
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(sharedBackdrop)
+                    .graphicsLayer {
+                        translationY = -pager.currentPageOffsetFraction * size.height
+                    },
+            ) {
+                if (playError == null) {
+                    PersistentShortsSurface(
+                        player = exo,
+                        video = activeVideoSize,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
             VerticalPager(
                 state = pager,
                 modifier = Modifier.fillMaxSize(),
@@ -733,16 +774,16 @@ fun ShortsScreen(
                 pageSpacing = 0.dp,
             ) { index ->
                 val item = feed.videos.getOrNull(index) ?: return@VerticalPager
+                val isCurrentPage = index == page
                 val pageOffset = ((pager.currentPage - index) + pager.currentPageOffsetFraction)
                     .absoluteValue.coerceIn(0f, 1f)
                 val pageFocus = remember { FocusRequester() }
                 var selfFocused by remember { mutableStateOf(false) }
                 LaunchedEffect(index, page) {
-                    if (TvMode.isTv && index == page && feed.videos.isNotEmpty()) {
+                    if (TvMode.isTv && isCurrentPage && feed.videos.isNotEmpty()) {
                         runCatching { pageFocus.requestFocus() }
                     }
                 }
-                val backdrop = rememberLayerBackdrop()
                 val glass = glassSpec(
                     shape = CircleShape,
                     tint = glassTint,
@@ -755,10 +796,7 @@ fun ShortsScreen(
                         .fillMaxSize()
                         .clipToBounds()
                         .graphicsLayer {
-                            val s = 1f - 0.04f * pageOffset
-                            scaleX = s
-                            scaleY = s
-                            alpha = 1f - 0.25f * pageOffset
+                            alpha = 1f - 0.15f * pageOffset
                         }
                         .then(
                             if (TvMode.isTv) Modifier
@@ -794,66 +832,66 @@ fun ShortsScreen(
                                 }
                                 .focusable()
                             else Modifier,
-                        )
-                        .background(Color.Black),
+                        ),
                 ) {
-                    Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
-                        if (index == page && playError == null) {
-                            ShortsVideo(
-                                player = exo,
-                                videoId = item.id,
-                                fallbackThumb = item.thumbnail ?: feedThumbnailUrl(item.id),
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                    // Show crisp full-bleed thumbnail on adjacent pages & until first frame renders on active page
+                    val showThumbnail = !isCurrentPage || !firstFrameRendered || playError != null
+                    if (showThumbnail) {
+                        val ratio = if (isCurrentPage && activeVideoSize.width > 0 && activeVideoSize.height > 0) {
+                            (activeVideoSize.width * activeVideoSize.pixelWidthHeightRatio) / activeVideoSize.height
                         } else {
+                            9f / 16f
+                        }
+                        val isWide = ratio > 1.25f
+                        if (isWide) {
                             AsyncImage(
                                 model = item.thumbnail ?: feedThumbnailUrl(item.id),
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .blur(36.dp)
+                                    .graphicsLayer { alpha = 0.45f },
                             )
-                            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.22f)))
-                            if (index != page) {
-                                Icon(
-                                    Icons.Rounded.PlayArrow,
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.85f),
-                                    modifier = Modifier.size(64.dp).align(Alignment.Center),
-                                )
-                            }
                         }
+                        AsyncImage(
+                            model = item.thumbnail ?: feedThumbnailUrl(item.id),
+                            contentDescription = null,
+                            contentScale = if (isWide) ContentScale.Fit else ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
 
-                        if (!inPip) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(240.dp)
-                                    .align(Alignment.BottomCenter)
-                                    .background(
-                                        Brush.verticalGradient(
-                                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
-                                        ),
+                    if (!inPip) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(230.dp)
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
                                     ),
-                            )
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(120.dp)
-                                    .background(
-                                        Brush.verticalGradient(
-                                            listOf(Color.Black.copy(alpha = 0.52f), Color.Transparent),
-                                        ),
+                                ),
+                        )
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(110.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Black.copy(alpha = 0.50f), Color.Transparent),
                                     ),
-                            )
-                        }
+                                ),
+                        )
                     }
 
                     var is2xSpeed by remember { mutableStateOf(false) }
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .pointerInput(index == page, item.id) {
-                                if (index != page) return@pointerInput
+                            .pointerInput(isCurrentPage, item.id) {
+                                if (!isCurrentPage) return@pointerInput
                                 detectTapGestures(
                                     onTap = { togglePlayback() },
                                     onDoubleTap = {
@@ -883,7 +921,7 @@ fun ShortsScreen(
                     )
 
                     AnimatedVisibility(
-                        visible = doubleTapHeartVisible && index == page,
+                        visible = doubleTapHeartVisible && isCurrentPage,
                         enter = scaleIn(spring(dampingRatio = 0.45f, stiffness = 420f)) + fadeIn(tween(120)),
                         exit = scaleOut(tween(220)) + fadeOut(tween(220)),
                         modifier = Modifier.align(Alignment.Center),
@@ -896,7 +934,7 @@ fun ShortsScreen(
                         )
                     }
 
-                    if (is2xSpeed && index == page) {
+                    if (is2xSpeed && isCurrentPage) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
@@ -924,7 +962,7 @@ fun ShortsScreen(
                         }
                     }
 
-                    if (index == page && playError == null && (loading || (buffering && exo.playWhenReady))) {
+                    if (isCurrentPage && playError == null && (loading || (buffering && exo.playWhenReady))) {
                         CircularProgressIndicator(
                             color = Color.White,
                             strokeWidth = 2.5.dp,
@@ -932,14 +970,14 @@ fun ShortsScreen(
                         )
                     }
 
-                    if (index == page && !playing && !loading && playError == null) {
+                    if (isCurrentPage && !playing && !loading && playError == null) {
                         Box(
                             Modifier
                                 .size(56.dp)
                                 .align(Alignment.Center)
                                 .pressable(pressedScale = 0.9f) { exo.playWhenReady = true }
                                 .clip(CircleShape)
-                                .liquidGlass(backdrop, glass),
+                                .liquidGlass(sharedBackdrop, glass),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -951,7 +989,7 @@ fun ShortsScreen(
                         }
                     }
 
-                    if (playError != null && index == page) {
+                    if (playError != null && isCurrentPage) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(playError.orEmpty(), color = Color.White, fontSize = 14.sp)
@@ -993,14 +1031,18 @@ fun ShortsScreen(
                                 feed.refresh(context)
                                 scope.launch { if (feed.videos.isNotEmpty()) pager.scrollToPage(0) }
                             },
-                            backdrop = backdrop,
+                            backdrop = if (isCurrentPage) sharedBackdrop else null,
                             glass = glass,
                         )
                     }
 
-                    if (index == page && !inPip) {
-                        val currentLikeCount = if (likeCount >= 0) (likeCount + likeBump).coerceAtLeast(0L) else if (liked) 1L else -1L
-                        val currentDislikes = if (dislikes >= 0) (dislikes + dislikeBump).coerceAtLeast(0L) else if (disliked) 1L else -1L
+                    if (!inPip) {
+                        val currentLikeCount = if (isCurrentPage) {
+                            if (likeCount >= 0) (likeCount + likeBump).coerceAtLeast(0L) else if (liked) 1L else -1L
+                        } else -1L
+                        val currentDislikes = if (isCurrentPage) {
+                            if (dislikes >= 0) (dislikes + dislikeBump).coerceAtLeast(0L) else if (disliked) 1L else -1L
+                        } else -1L
                         ShortsRail(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
@@ -1009,13 +1051,14 @@ fun ShortsScreen(
                                     bottom = bottomInset + 22.dp,
                                 ),
                             item = item,
-                            info = info,
-                            liked = liked,
-                            disliked = disliked,
+                            info = if (isCurrentPage) info else null,
+                            liked = isCurrentPage && liked,
+                            disliked = isCurrentPage && disliked,
                             likeCount = currentLikeCount,
                             dislikes = currentDislikes,
-                            onLike = { triggerLike(item, forceLikeOnly = false) },
+                            onLike = { if (isCurrentPage) triggerLike(item, forceLikeOnly = false) },
                             onDislike = {
+                                if (!isCurrentPage) return@ShortsRail
                                 val beforeLiked = liked
                                 val beforeDisliked = disliked
                                 val next = !beforeDisliked
@@ -1032,15 +1075,17 @@ fun ShortsScreen(
                             },
                             onShare = { share(item) },
                             onComments = {
+                                if (!isCurrentPage) return@ShortsRail
                                 pauseForOverlay()
                                 comments.load(item.id)
                                 commentsOpen = true
                             },
                             onDownload = {
+                                if (!isCurrentPage) return@ShortsRail
                                 pauseForOverlay()
                                 downloadOpen = true
                             },
-                            backdrop = backdrop,
+                            backdrop = if (isCurrentPage) sharedBackdrop else null,
                             glass = glass,
                         )
 
@@ -1053,10 +1098,10 @@ fun ShortsScreen(
                                     bottom = bottomInset + 20.dp,
                                 ),
                             item = item,
-                            info = info,
-                            subscribed = subscribed,
+                            info = if (isCurrentPage) info else null,
+                            subscribed = isCurrentPage && subscribed,
                             onSubscribe = {
-                                if (!requireSignIn()) return@ShortsDetails
+                                if (!isCurrentPage || !requireSignIn()) return@ShortsDetails
                                 val channelId = info?.uploaderUrl?.substringAfter("/channel/")?.substringBefore('?')
                                     ?.takeIf { it.startsWith("UC") }
                                 if (channelId == null) {
@@ -1073,7 +1118,7 @@ fun ShortsScreen(
                                 }
                             },
                             onOpenChannel = {
-                                val url = info?.uploaderUrl
+                                val url = (if (isCurrentPage) info?.uploaderUrl else null)
                                     ?: item.channelUrl
                                     ?: item.channelId()?.let { "https://www.youtube.com/channel/$it" }
                                 if (url != null) {
@@ -1085,7 +1130,7 @@ fun ShortsScreen(
                             },
                         )
 
-                        if (duration > 0) {
+                        if (isCurrentPage && duration > 0) {
                             val shownPosition = if (scrubbing) scrubPosition else position
                             val fraction = (shownPosition.toFloat() / duration).coerceIn(0f, 1f)
                             Canvas(
@@ -1221,7 +1266,7 @@ private fun ShortsTopBar(
     onSearch: () -> Unit,
     refreshing: Boolean,
     onRefresh: () -> Unit,
-    backdrop: Backdrop,
+    backdrop: Backdrop?,
     glass: GlassSpec,
 ) {
     Row(
@@ -1261,7 +1306,7 @@ private fun ShortsCircleButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     onClick: () -> Unit,
-    backdrop: Backdrop,
+    backdrop: Backdrop?,
     glass: GlassSpec,
     loading: Boolean = false,
     enabled: Boolean = true,
@@ -1271,7 +1316,12 @@ private fun ShortsCircleButton(
             .size(32.dp)
             .pressable(enabled = enabled, onClick = onClick)
             .clip(CircleShape)
-            .liquidGlass(backdrop, glass),
+            .then(
+                if (backdrop != null) Modifier.liquidGlass(backdrop, glass)
+                else Modifier
+                    .background(Color.Black.copy(alpha = 0.42f))
+                    .border(0.8.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+            ),
         contentAlignment = Alignment.Center,
     ) {
         if (loading) {
@@ -1300,7 +1350,7 @@ private fun ShortsRail(
     onShare: () -> Unit,
     onComments: () -> Unit,
     onDownload: () -> Unit,
-    backdrop: Backdrop,
+    backdrop: Backdrop?,
     glass: GlassSpec,
 ) {
     Column(
@@ -1338,7 +1388,7 @@ private fun ShortsAction(
     label: String,
     tint: Color = Color.White,
     active: Boolean = false,
-    backdrop: Backdrop,
+    backdrop: Backdrop?,
     glass: GlassSpec,
     onClick: () -> Unit,
 ) {
@@ -1357,7 +1407,12 @@ private fun ShortsAction(
                 }
                 .pressable(onClick = onClick)
                 .clip(CircleShape)
-                .liquidGlass(backdrop, glass),
+                .then(
+                    if (backdrop != null) Modifier.liquidGlass(backdrop, glass)
+                    else Modifier
+                        .background(Color.Black.copy(alpha = 0.42f))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
@@ -1471,31 +1526,11 @@ private fun countLabel(value: Long, fallback: String = "Like"): String = when {
 }
 
 @Composable
-private fun ShortsVideo(
+private fun PersistentShortsSurface(
     player: ExoPlayer,
-    videoId: String,
-    fallbackThumb: String,
+    video: VideoSize,
     modifier: Modifier = Modifier,
 ) {
-    var video by remember(videoId) { mutableStateOf(VideoSize(0, 0)) }
-    var firstFrame by remember(videoId) { mutableStateOf(false) }
-
-    DisposableEffect(player, videoId) {
-        val listener = object : Player.Listener {
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (videoSize.width > 0 && videoSize.height > 0) video = videoSize
-            }
-
-            override fun onRenderedFirstFrame() {
-                firstFrame = true
-            }
-        }
-        player.addListener(listener)
-        val current = player.videoSize
-        if (current.width > 0 && current.height > 0) video = current
-        onDispose { player.removeListener(listener) }
-    }
-
     BoxWithConstraints(modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
         val ratio = if (video.width > 0 && video.height > 0) {
             (video.width * video.pixelWidthHeightRatio) / video.height
@@ -1505,19 +1540,6 @@ private fun ShortsVideo(
         val containerRatio = if (maxHeight.value > 0f) maxWidth / maxHeight else ratio
         val isVerticalOrSquare = ratio <= 1.25f
 
-        if (!isVerticalOrSquare) {
-            AsyncImage(
-                model = fallbackThumb,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(40.dp)
-                    .graphicsLayer { alpha = 0.45f },
-            )
-        }
-
-        // Edge-to-edge full-screen COVER scaling for vertical/square Shorts; 78% height for rare wide Shorts
         val videoWidth = if (isVerticalOrSquare) {
             if (ratio <= containerRatio) maxWidth else maxHeight * ratio
         } else {
@@ -1539,15 +1561,6 @@ private fun ShortsVideo(
             update = { },
             onRelease = { view -> runCatching { player.clearVideoTextureView(view) } },
         )
-
-        if (!firstFrame) {
-            AsyncImage(
-                model = fallbackThumb,
-                contentDescription = null,
-                contentScale = if (isVerticalOrSquare) ContentScale.Crop else ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
     }
 }
 
@@ -1556,10 +1569,10 @@ private class ShortsPreloader(context: Context) {
     private val loadControl = DefaultLoadControl.Builder()
         .setAllocator(DefaultAllocator(true, 64 * 1024))
         .setBufferDurationsMs(
-            400,
+            350,
             6_000,
-            120,
-            250,
+            100,
+            220,
         )
         .setBackBuffer(2_000, true)
         .setPrioritizeTimeOverSizeThresholds(true)
@@ -1705,7 +1718,6 @@ private fun shortsSource(context: Context, info: StreamInfo, mediaId: String): M
         else -> 1080
     }
 
-    // Prefer hardware-accelerated H.264 (MPEG_4) + M4A audio for instant <150ms first-frame startup
     val sdrDashVideos = info.videoOnlyStreams.filter {
         it.isUrl &&
             it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
