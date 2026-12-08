@@ -31,15 +31,24 @@ import org.schabi.newpipe.extractor.stream.StreamInfo
 
 object IndianShortsEngine {
     private var continuationToken: String? = null
+    private var innerTubeNextToken: String? = null
     private var sequenceParams: String? = null
+    private var queryCursor = 0
 
-    private val indianSeedIds = listOf(
-        "dQw4w9WgXcQ", "9bZkp7q19f0", "kJQP7kiw5Fk", "JGwWNGJdvx8",
-        "OPf0YbXqDm0", "RgKAFK5djSk", "60ItHLz5WEA", "YQHsXMglC9A",
+    private val indianShortsQueries = listOf(
+        "trending shorts india #shorts",
+        "bollywood song shorts #shorts",
+        "hindi comedy shorts #shorts",
+        "cricket shorts india #shorts",
+        "punjabi song shorts #shorts",
+        "arijit singh shorts #shorts",
+        "rajasthani song shorts #shorts",
+        "viral shorts india #shorts",
     )
 
     fun reset() {
         continuationToken = null
+        innerTubeNextToken = null
         sequenceParams = null
     }
 
@@ -48,6 +57,18 @@ object IndianShortsEngine {
             .getSharedPreferences("ssyoutube_quality_prefs", Context.MODE_PRIVATE)
             .getInt("default_shorts_height", 1080)
         return if (saved > 0) saved else 1080
+    }
+
+    private fun isTrueVerticalShort(v: VideoItem): Boolean {
+        if (v.isLive) return false
+        val lower = v.title.lowercase()
+        val blocked16x9 = listOf(
+            "official video", "full video", "full song", "lyrical video",
+            "trailer", "teaser", "full movie", "episode", "jukebox",
+        )
+        if (blocked16x9.any { it in lower }) return false
+        if (v.durationSec > 61) return false
+        return true
     }
 
     private fun postIndianReelApi(endpoint: String, payload: JSONObject): JSONObject? {
@@ -188,27 +209,50 @@ object IndianShortsEngine {
         seedId: String?,
     ): List<VideoItem> = withContext(Dispatchers.IO) {
         coroutineScope {
-            val browseDef = async {
-                withTimeoutOrNull(4_500L) {
+            // 1. Official Indian FEshorts browse (with automatic 2-hop continuation follow)
+            val feBrowseDef = async {
+                withTimeoutOrNull(5_000L) {
                     val payload = if (!continuationToken.isNullOrBlank()) {
                         JSONObject().put("continuation", continuationToken)
                     } else {
                         JSONObject().put("browseId", "FEshorts")
                     }
                     val root = postIndianReelApi("browse", payload) ?: return@withTimeoutOrNull emptyList()
-                    parseOnlyVerticalShorts(root, exclude)
+                    var parsed = parseOnlyVerticalShorts(root, exclude)
+                    if (parsed.size < 4 && !continuationToken.isNullOrBlank()) {
+                        val root2 = postIndianReelApi(
+                            "browse",
+                            JSONObject().put("continuation", continuationToken),
+                        )
+                        if (root2 != null) {
+                            parsed = parsed + parseOnlyVerticalShorts(root2, exclude)
+                        }
+                    }
+                    parsed
                 }.orEmpty()
             }
 
-            val seqDef = async {
+            // 2. Built-in InnerTube Shorts feed
+            val nativeInnerTubeDef = async {
                 withTimeoutOrNull(4_500L) {
-                    val payload = JSONObject()
+                    runCatching {
+                        val page = InnerTube.shorts(innerTubeNextToken, exclude)
+                        innerTubeNextToken = page.next
+                        page.videos.filter { it.id !in exclude && isTrueVerticalShort(it) }
+                    }.getOrDefault(emptyList())
+                }.orEmpty()
+            }
+
+            // 3. Seeded Indian Reel Watch Sequence (only using verified Short IDs)
+            val seqDef = async {
+                withTimeoutOrNull(4_000L) {
+                    val activeShortId = existingVideos.randomOrNull()?.id ?: seedId
                     val seq = sequenceParams
-                    if (!seq.isNullOrBlank()) {
-                        payload.put("sequenceParams", seq)
-                    } else {
-                        val pickSeed = existingVideos.randomOrNull()?.id ?: seedId ?: indianSeedIds.random()
-                        payload.put("seedVideoId", pickSeed)
+                    val payload = when {
+                        !seq.isNullOrBlank() -> JSONObject().put("sequenceParams", seq)
+                        !activeShortId.isNullOrBlank() && activeShortId.length == 11 ->
+                            JSONObject().put("seedVideoId", activeShortId)
+                        else -> return@withTimeoutOrNull emptyList()
                     }
                     val root = postIndianReelApi("reel/reel_watch_sequence", payload)
                         ?: return@withTimeoutOrNull emptyList()
@@ -217,11 +261,37 @@ object IndianShortsEngine {
             }
 
             val merged = LinkedHashMap<String, VideoItem>()
-            (browseDef.await() + seqDef.await()).shuffled().forEach { item ->
-                if (item.id !in exclude) {
-                    merged.putIfAbsent(item.id, item)
+            (feBrowseDef.await() + nativeInnerTubeDef.await() + seqDef.await())
+                .shuffled()
+                .forEach { item ->
+                    if (item.id !in exclude && isTrueVerticalShort(item)) {
+                        merged.putIfAbsent(item.id, item)
+                    }
                 }
+
+            // 4. Guaranteed Indian #shorts search fallback so feed is never empty
+            if (merged.size < 6) {
+                val q1 = indianShortsQueries[queryCursor % indianShortsQueries.size]
+                val q2 = indianShortsQueries[(queryCursor + 3) % indianShortsQueries.size]
+                queryCursor++
+
+                val s1Def = async {
+                    withTimeoutOrNull(4_000L) {
+                        runCatching { YouTube.searchPage(q1, null).videos }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                val s2Def = async {
+                    withTimeoutOrNull(4_000L) {
+                        runCatching { YouTube.searchPage(q2, null).videos }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+
+                (s1Def.await() + s2Def.await())
+                    .filter { it.id !in exclude && it.durationSec in 5..60 && isTrueVerticalShort(it) }
+                    .shuffled()
+                    .forEach { merged.putIfAbsent(it.id, it) }
             }
+
             merged.values.toList()
         }
     }
