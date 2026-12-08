@@ -155,7 +155,7 @@ private class ShortsFeedState(
         loading = true
         error = null
         scope.launch {
-            val items = IndianShortsEngine.fetchRandomIndianShorts(seen, videos, seed?.id)
+            val items = IndianShortsEngine.fetchRandomIndianShorts(ctx, seen, videos, seed?.id)
             val merged = merge(items)
             if (merged.isNotEmpty()) {
                 videos = merged
@@ -175,8 +175,8 @@ private class ShortsFeedState(
         error = null
         IndianShortsEngine.reset()
         scope.launch {
-            val fresh = IndianShortsEngine.fetchRandomIndianShorts(seen, videos, seed?.id)
-            val list = if (fresh.isNotEmpty()) fresh else IndianShortsEngine.fetchRandomIndianShorts(emptySet(), videos, seed?.id)
+            val fresh = IndianShortsEngine.fetchRandomIndianShorts(ctx, seen, videos, seed?.id)
+            val list = if (fresh.isNotEmpty()) fresh else IndianShortsEngine.fetchRandomIndianShorts(ctx, emptySet(), videos, seed?.id)
             if (list.isNotEmpty()) {
                 videos = list
                 seen += list.map { it.id }
@@ -201,7 +201,8 @@ private class ShortsFeedState(
         loading = true
         scope.launch {
             val known = videos.mapTo(HashSet()) { it.id }
-            val newItems = IndianShortsEngine.fetchRandomIndianShorts(known, videos, seed?.id)
+            known.addAll(seen)
+            val newItems = IndianShortsEngine.fetchRandomIndianShorts(ctx, known, videos, seed?.id)
             if (newItems.isNotEmpty()) {
                 videos = videos + newItems
                 seen += newItems.map { it.id }
@@ -260,7 +261,7 @@ fun ShortsScreen(
     val current = feed.videos.getOrNull(page)
 
     LaunchedEffect(page, feed.videos.size) {
-        if (feed.videos.isNotEmpty() && page >= feed.videos.lastIndex - 3) {
+        if (feed.videos.isNotEmpty() && page >= feed.videos.lastIndex - 4) {
             feed.loadMore(context)
         }
     }
@@ -430,6 +431,7 @@ fun ShortsScreen(
     LaunchedEffect(currentId) {
         if (currentId == null) return@LaunchedEffect
         SessionWarmup.onPlaybackRequested()
+        IndianShortsEngine.markShown(context, currentId)
 
         val preloadedSource = preload.take(currentId)
         val fastCached = StreamCache.get(currentId)
@@ -472,6 +474,8 @@ fun ShortsScreen(
         likeCount = loaded.likeCount
 
         if (preloadedSource == null) {
+            val picked = StreamSelection.pickShorts(loaded)
+            Net.noteMediaHost((picked.video ?: picked.muxed)?.content)
             val source = shortsSource(context, loaded, currentId)
             if (source == null) {
                 loading = false
@@ -484,7 +488,7 @@ fun ShortsScreen(
         }
 
         launch(Dispatchers.IO) {
-            delay(350L)
+            delay(400L)
             if (current?.id != currentId) return@launch
             SeenShorts.markSeen(context, currentId)
             current?.let { runCatching { UserTasteStore.recordWatch(it) } }
@@ -507,7 +511,7 @@ fun ShortsScreen(
     }
 
     LaunchedEffect(feed.videos, page) {
-        val upcoming = feed.videos.drop(page + 1).take(4)
+        val upcoming = feed.videos.drop(page + 1).take(5)
         val keep = upcoming.mapTo(HashSet()) { it.id }
         feed.videos.getOrNull(page)?.let { keep.add(it.id) }
         preload.setCurrentPlayingIndex(page)
@@ -1334,14 +1338,14 @@ private class ShortsPreloader(context: Context) {
     private val loadControl = DefaultLoadControl.Builder()
         .setAllocator(DefaultAllocator(true, 64 * 1024))
         .setBufferDurationsMs(
-            400,
-            6_000,
-            120,
-            250,
+            2_500,
+            15_000,
+            450,
+            1_000,
         )
-        .setBackBuffer(2_000, true)
+        .setBackBuffer(3_000, true)
         .setPrioritizeTimeOverSizeThresholds(true)
-        .setTargetBufferBytes(14 * 1024 * 1024)
+        .setTargetBufferBytes(24 * 1024 * 1024)
         .build()
 
     @Volatile
@@ -1352,9 +1356,8 @@ private class ShortsPreloader(context: Context) {
         TargetPreloadStatusControl<Int, DefaultPreloadManager.PreloadStatus> { rank ->
             val distance = (rank - currentIndex).coerceAtLeast(1)
             val targetMs = when (distance) {
-                1 -> 6_000L
-                2 -> 4_000L
-                else -> 2_500L
+                1, 2 -> 10_000L
+                else -> 6_000L
             }
             DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(targetMs)
         },
@@ -1366,7 +1369,9 @@ private class ShortsPreloader(context: Context) {
     private val manager = builder.build()
 
     val player: ExoPlayer = builder.buildExoPlayer(
-        ExoPlayer.Builder(context).setBandwidthMeter(PlaybackBandwidth.get()),
+        ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .setBandwidthMeter(PlaybackBandwidth.get()),
     ).apply {
         videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
         repeatMode = Player.REPEAT_MODE_ONE
