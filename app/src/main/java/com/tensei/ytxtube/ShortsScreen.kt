@@ -126,12 +126,15 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import org.schabi.newpipe.extractor.MediaFormat
+import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.Stream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import kotlin.math.absoluteValue
@@ -151,6 +154,8 @@ private class ShortsFeedState(
         private set
     private var loaded = false
     private var batchCursor = 0
+    private var innerTubeToken: String? = null
+    private var lastSeedId: String? = seed?.id
 
     private val seen = HashSet<String>()
 
@@ -172,8 +177,8 @@ private class ShortsFeedState(
         val lower = v.title.lowercase()
         val hasSpamTags = "#viralshorts" in lower || "#viralvideo" in lower || "#youtubeshorts" in lower
         if (hashtags >= 4) return true
-        if (hasSpamTags && v.views in 0..5_000L) return true
-        if (v.views in 0..300L) return true
+        if (hasSpamTags && v.views in 0..10_000L) return true
+        if (v.views in 0..500L) return true
         return false
     }
 
@@ -192,75 +197,31 @@ private class ShortsFeedState(
         return withTimeoutOrNull(4_000L) {
             runCatching {
                 val root = InnerTube.postAny("browse", JSONObject().put("browseId", "FEshorts"))
-                val out = LinkedHashMap<String, VideoItem>()
-                root.walk { key, obj ->
-                    when (key) {
-                        "shortsLockupViewModel" -> {
-                            val vid = obj.optJSONObject("onTap")
-                                ?.optJSONObject("innertubeCommand")
-                                ?.optJSONObject("reelWatchEndpoint")
-                                ?.optString("videoId")
-                                .orEmpty()
-                            if (vid.isNotBlank() && vid !in exclude && vid !in out) {
-                                val meta = obj.optJSONObject("overlayMetadata")
-                                val title = meta?.optJSONObject("primaryText")?.optString("content").orEmpty()
-                                val thumb = obj.optJSONObject("thumbnail")
-                                    ?.optJSONArray("sources")
-                                    ?.let { arr -> arr.optJSONObject(arr.length() - 1)?.optString("url") }
-                                    ?: feedThumbnailUrl(vid)
-                                if (title.isNotBlank()) {
-                                    out[vid] = VideoItem(
-                                        id = vid,
-                                        title = title,
-                                        channel = "YouTube Shorts",
-                                        channelUrl = null,
-                                        thumbnail = thumb,
-                                        avatar = null,
-                                        durationSec = 30L,
-                                        views = -1L,
-                                        uploaded = null,
-                                        isLive = false,
-                                    )
-                                }
-                            }
-                        }
-                        "reelItemRenderer" -> {
-                            val vid = obj.optString("videoId")
-                            if (vid.isNotBlank() && vid !in exclude && vid !in out) {
-                                val title = obj.optJSONObject("headline")?.let { h ->
-                                    h.optString("simpleText").ifBlank {
-                                        h.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
-                                    }
-                                }.orEmpty()
-                                val thumb = obj.optJSONObject("thumbnail")
-                                    ?.optJSONArray("thumbnails")
-                                    ?.let { arr -> arr.optJSONObject(arr.length() - 1)?.optString("url") }
-                                    ?: feedThumbnailUrl(vid)
-                                if (title.isNotBlank()) {
-                                    out[vid] = VideoItem(
-                                        id = vid,
-                                        title = title,
-                                        channel = "YouTube Shorts",
-                                        channelUrl = null,
-                                        thumbnail = thumb,
-                                        avatar = null,
-                                        durationSec = 30L,
-                                        views = -1L,
-                                        uploaded = null,
-                                        isLive = false,
-                                    )
-                                }
-                            }
-                        }
-                    }
+                val parsed = InnerTube.parseShorts(root)
+                if (!parsed.next.isNullOrBlank()) {
+                    innerTubeToken = parsed.next
                 }
-                out.values.toList().shuffled()
+                parsed.videos
+                    .filter { it.id !in exclude && !it.isLive && !isSpamLowQuality(it) }
+                    .shuffled()
+            }.getOrDefault(emptyList())
+        }.orEmpty()
+    }
+
+    private suspend fun fetchReelSequenceShorts(seedId: String?, exclude: Set<String>): List<VideoItem> {
+        val vid = seedId?.takeIf { it.length == 11 } ?: return emptyList()
+        return withTimeoutOrNull(3_500L) {
+            runCatching {
+                val body = JSONObject().put("seedVideoId", vid)
+                val root = InnerTube.postAny("reel/reel_watch_sequence", body)
+                InnerTube.parseShorts(root).videos
+                    .filter { it.id !in exclude && !it.isLive && !isSpamLowQuality(it) }
             }.getOrDefault(emptyList())
         }.orEmpty()
     }
 
     private suspend fun searchShortsForQuery(query: String, exclude: Set<String>): List<VideoItem> {
-        val page = withTimeoutOrNull(4_000L) {
+        val page = withTimeoutOrNull(3_800L) {
             runCatching { YouTube.searchPage(query, null) }.getOrNull()
         } ?: return emptyList()
 
@@ -268,7 +229,7 @@ private class ShortsFeedState(
         val pool = if (strict.size >= 3) {
             strict
         } else {
-            page.videos.filter { it.id !in exclude && !it.isLive && !isSpamLowQuality(it) && it.durationSec <= 75 }
+            page.videos.filter { it.id !in exclude && !it.isLive && !isSpamLowQuality(it) && it.durationSec <= 70 }
         }
         return pool.sortedByDescending { it.views }.take(12).shuffled()
     }
@@ -295,10 +256,22 @@ private class ShortsFeedState(
 
         val curated1 = curatedShortsQueries[batchCursor % curatedShortsQueries.size]
         val curated2 = curatedShortsQueries[(batchCursor + 4) % curatedShortsQueries.size]
+        val tokenSnapshot = innerTubeToken
+        val seedSnapshot = lastSeedId
         batchCursor++
 
         return coroutineScope {
-            val nativeDef = async { fetchNativeFeShorts(exclude).take(14) }
+            val nativeDef = async { fetchNativeFeShorts(exclude).take(16) }
+            val innerTubeDef = async {
+                withTimeoutOrNull(4_000L) {
+                    runCatching {
+                        val page = InnerTube.shorts(tokenSnapshot, exclude)
+                        innerTubeToken = page.next
+                        page.videos.filter { it.id !in exclude && !it.isLive && !isSpamLowQuality(it) }
+                    }.getOrDefault(emptyList())
+                }.orEmpty().take(16)
+            }
+            val reelSeqDef = async { fetchReelSequenceShorts(seedSnapshot, exclude).take(14) }
             val searchDef = async {
                 if (!searchQuery.isNullOrBlank()) searchShortsForQuery(searchQuery, exclude).take(8) else emptyList()
             }
@@ -311,6 +284,8 @@ private class ShortsFeedState(
             val curatedDef2 = async { searchShortsForQuery(curated2, exclude).take(8) }
 
             val fromNative = nativeDef.await()
+            val fromInnerTube = innerTubeDef.await()
+            val fromReelSeq = reelSeqDef.await()
             val fromSearch = searchDef.await()
             val fromTaste = tasteDef.await()
             val fromCurated1 = curatedDef1.await()
@@ -324,14 +299,17 @@ private class ShortsFeedState(
                 }
             }
 
-            val maxRows = 14
+            val maxRows = 16
             for (i in 0 until maxRows) {
                 addUnique(fromNative.getOrNull(i))
+                addUnique(fromInnerTube.getOrNull(i))
+                addUnique(fromReelSeq.getOrNull(i))
                 addUnique(fromSearch.getOrNull(i))
                 addUnique(fromTaste.getOrNull(i))
                 addUnique(fromCurated1.getOrNull(i))
                 addUnique(fromCurated2.getOrNull(i))
             }
+            merged.firstOrNull()?.id?.let { lastSeedId = it }
             merged
         }
     }
@@ -359,6 +337,7 @@ private class ShortsFeedState(
         if (refreshing || loading) return
         refreshing = true
         error = null
+        innerTubeToken = null
         scope.launch {
             val fresh = fetchPersonalizedOfficialShorts(ctx, seen)
             val list = if (fresh.isNotEmpty()) fresh else fetchPersonalizedOfficialShorts(ctx, emptySet())
@@ -616,15 +595,17 @@ fun ShortsScreen(
         SessionWarmup.onPlaybackRequested()
         SeenShorts.markSeen(context, currentId)
         current?.let { runCatching { UserTasteStore.recordWatch(it) } }
-        loading = true
-        exo.pause()
-        info = null
+
+        val preloadedSource = preload.take(currentId)
+        val fastCached = StreamCache.get(currentId)
+        loading = preloadedSource == null && fastCached == null
+        info = fastCached
         playError = null
         position = 0L
         duration = 0L
         liked = false
         disliked = false
-        likeCount = -1L
+        likeCount = fastCached?.likeCount ?: -1L
         dislikes = -1L
         likeBump = 0
         dislikeBump = 0
@@ -639,37 +620,51 @@ fun ShortsScreen(
             if (current?.id == currentId) dislikes = count
         }
 
-        val fastCached = StreamCache.get(currentId)
+        if (preloadedSource != null) {
+            exo.setMediaSource(preloadedSource)
+            exo.prepare()
+            exo.playWhenReady = active
+        }
+
         val loaded = fastCached ?: withContext(Dispatchers.IO) {
             runCatching { StreamCache.getOrLoad(currentId) }.getOrNull()
         }
+        if (current?.id != currentId) return@LaunchedEffect
         info = loaded
         if (loaded == null) {
-            loading = false
-            playError = "Couldn't load this Short."
+            if (preloadedSource == null) {
+                loading = false
+                playError = "Couldn't load this Short."
+            }
             return@LaunchedEffect
         }
         likeCount = loaded.likeCount
-        val source = preload.take(currentId) ?: shortsSource(context, loaded, currentId)
-        if (source == null) {
-            loading = false
-            playError = "This Short has no playable stream."
-            return@LaunchedEffect
+
+        if (preloadedSource == null) {
+            val source = shortsSource(context, loaded, currentId)
+            if (source == null) {
+                loading = false
+                playError = "This Short has no playable stream."
+                return@LaunchedEffect
+            }
+            exo.setMediaSource(source)
+            exo.prepare()
+            exo.playWhenReady = active
         }
-        exo.setMediaSource(source)
-        exo.prepare()
-        exo.play()
+
         if (Account.signedIn) {
             runCatching { InnerTube.videoState(currentId) }.getOrNull()?.let { st ->
-                liked = st.like == LikeStatus.Like
-                disliked = st.like == LikeStatus.Dislike
-                subscribed = st.subscribed == true
+                if (current?.id == currentId) {
+                    liked = st.like == LikeStatus.Like
+                    disliked = st.like == LikeStatus.Dislike
+                    subscribed = st.subscribed == true
+                }
             }
         }
     }
 
     LaunchedEffect(feed.videos, page) {
-        val upcoming = feed.videos.drop(page + 1).take(5)
+        val upcoming = feed.videos.drop(page + 1).take(4)
         val keep = upcoming.mapTo(HashSet()) { it.id }
         feed.videos.getOrNull(page)?.let { keep.add(it.id) }
         preload.setCurrentPlayingIndex(page)
@@ -677,17 +672,21 @@ fun ShortsScreen(
         if (upcoming.isEmpty()) return@LaunchedEffect
 
         StreamCache.prefetchAll(upcoming.map { it.id })
-        upcoming.forEachIndexed { index, item ->
-            if (preload.has(item.id)) return@forEachIndexed
-            val loaded = StreamCache.get(item.id) ?: withContext(Dispatchers.IO) {
-                StreamCache.getSpeculative(item.id)
-            } ?: return@forEachIndexed
-            if (index == 0) {
-                val picked = StreamSelection.pickShorts(loaded)
-                Net.noteMediaHost((picked.muxed ?: picked.video)?.content)
-            }
-            val source = shortsSource(context, loaded, item.id) ?: return@forEachIndexed
-            preload.prepare(item.id, source, page + 1 + index)
+        coroutineScope {
+            upcoming.mapIndexed { index, item ->
+                async(Dispatchers.IO) {
+                    if (preload.has(item.id)) return@async
+                    val loaded = StreamCache.get(item.id) ?: StreamCache.getSpeculative(item.id) ?: return@async
+                    if (index == 0) {
+                        val picked = StreamSelection.pickShorts(loaded)
+                        Net.noteMediaHost((picked.video ?: picked.muxed)?.content)
+                    }
+                    val source = shortsSource(context, loaded, item.id) ?: return@async
+                    withContext(Dispatchers.Main) {
+                        preload.prepare(item.id, source, page + 1 + index)
+                    }
+                }
+            }.awaitAll()
         }
     }
 
@@ -802,6 +801,7 @@ fun ShortsScreen(
                         if (index == page && playError == null) {
                             ShortsVideo(
                                 player = exo,
+                                videoId = item.id,
                                 fallbackThumb = item.thumbnail ?: feedThumbnailUrl(item.id),
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -1384,7 +1384,7 @@ private fun ShortsDetails(
 ) {
     val channel = info?.uploaderName?.ifBlank { null } ?: item.channel.ifBlank { "YouTube" }
     var expandedTitle by remember(item.id) { mutableStateOf(false) }
-    val audioTitle = remember(info, channel) {
+    val audioTitle = remember(channel) {
         "Original sound · $channel"
     }
     Column(modifier) {
@@ -1473,13 +1473,14 @@ private fun countLabel(value: Long, fallback: String = "Like"): String = when {
 @Composable
 private fun ShortsVideo(
     player: ExoPlayer,
+    videoId: String,
     fallbackThumb: String,
     modifier: Modifier = Modifier,
 ) {
-    var video by remember { mutableStateOf(VideoSize(0, 0)) }
-    var firstFrame by remember { mutableStateOf(false) }
+    var video by remember(videoId) { mutableStateOf(VideoSize(0, 0)) }
+    var firstFrame by remember(videoId) { mutableStateOf(false) }
 
-    DisposableEffect(player) {
+    DisposableEffect(player, videoId) {
         val listener = object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) video = videoSize
@@ -1495,14 +1496,14 @@ private fun ShortsVideo(
         onDispose { player.removeListener(listener) }
     }
 
-    BoxWithConstraints(modifier.clipToBounds(), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
         val ratio = if (video.width > 0 && video.height > 0) {
             (video.width * video.pixelWidthHeightRatio) / video.height
         } else {
             9f / 16f
         }
         val containerRatio = if (maxHeight.value > 0f) maxWidth / maxHeight else ratio
-        val isVerticalOrSquare = ratio <= 1.05f
+        val isVerticalOrSquare = ratio <= 1.25f
 
         if (!isVerticalOrSquare) {
             AsyncImage(
@@ -1511,21 +1512,21 @@ private fun ShortsVideo(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .blur(36.dp)
+                    .blur(40.dp)
                     .graphicsLayer { alpha = 0.45f },
             )
         }
 
-        // Vertical/Square Shorts use COVER scaling (edge-to-edge full screen); rare 16:9 Shorts fit full width
+        // Edge-to-edge full-screen COVER scaling for vertical/square Shorts; 78% height for rare wide Shorts
         val videoWidth = if (isVerticalOrSquare) {
             if (ratio <= containerRatio) maxWidth else maxHeight * ratio
         } else {
-            if (ratio >= containerRatio) maxWidth else maxHeight * ratio
+            (maxHeight * 0.78f) * ratio
         }
         val videoHeight = if (isVerticalOrSquare) {
             if (ratio <= containerRatio) maxWidth / ratio else maxHeight
         } else {
-            if (ratio >= containerRatio) maxWidth / ratio else maxHeight
+            maxHeight * 0.78f
         }
 
         AndroidView(
@@ -1555,14 +1556,14 @@ private class ShortsPreloader(context: Context) {
     private val loadControl = DefaultLoadControl.Builder()
         .setAllocator(DefaultAllocator(true, 64 * 1024))
         .setBufferDurationsMs(
-            500,
+            400,
             6_000,
-            150,
-            300,
+            120,
+            250,
         )
         .setBackBuffer(2_000, true)
         .setPrioritizeTimeOverSizeThresholds(true)
-        .setTargetBufferBytes(12 * 1024 * 1024)
+        .setTargetBufferBytes(14 * 1024 * 1024)
         .build()
 
     @Volatile
@@ -1573,9 +1574,9 @@ private class ShortsPreloader(context: Context) {
         TargetPreloadStatusControl<Int, DefaultPreloadManager.PreloadStatus> { rank ->
             val distance = (rank - currentIndex).coerceAtLeast(1)
             val targetMs = when (distance) {
-                1 -> 5_000L
-                2 -> 3_000L
-                else -> 1_500L
+                1 -> 6_000L
+                2 -> 4_000L
+                else -> 2_500L
             }
             DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(targetMs)
         },
@@ -1697,8 +1698,49 @@ private fun createStreamSource(context: Context, stream: Stream, mediaId: String
 
 @OptIn(UnstableApi::class)
 private fun shortsSource(context: Context, info: StreamInfo, mediaId: String): MediaSource? {
-    val picked = StreamSelection.pickShorts(info)
+    val mode = QualityPreference.shortsQualityMode
+    val maxTier = when (mode) {
+        PlaybackQualityMode.DATA_SAVER -> 480
+        PlaybackQualityMode.SPECIFIC -> QualityPreference.specificShortsHeight ?: 1080
+        else -> 1080
+    }
 
+    // Prefer hardware-accelerated H.264 (MPEG_4) + M4A audio for instant <150ms first-frame startup
+    val sdrDashVideos = info.videoOnlyStreams.filter {
+        it.isUrl &&
+            it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
+            it.height > 0 &&
+            !HdrSupport.isHdrCodec(it)
+    }
+    val fastVideo = if (mode == PlaybackQualityMode.DATA_SAVER) {
+        sdrDashVideos.minByOrNull { qualityTier(it.width, it.height) }
+    } else {
+        sdrDashVideos
+            .filter { qualityTier(it.width, it.height) <= maxTier }
+            .maxWithOrNull(
+                compareBy<org.schabi.newpipe.extractor.stream.VideoStream> { qualityTier(it.width, it.height) }
+                    .thenBy { if (it.format == MediaFormat.MPEG_4) 2 else 0 }
+                    .thenBy { it.fps }
+                    .thenBy { it.bitrate }
+            )
+    }
+
+    val fastAudio = info.audioStreams
+        .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
+        .maxWithOrNull(
+            compareBy<org.schabi.newpipe.extractor.stream.AudioStream> { if (it.format == MediaFormat.M4A) 2 else 0 }
+                .thenBy { it.averageBitrate }
+        )
+
+    if (fastVideo != null && fastAudio != null &&
+        !fastVideo.content.isNullOrBlank() && !fastAudio.content.isNullOrBlank()
+    ) {
+        val videoSource = createStreamSource(context, fastVideo, mediaId)
+        val audioSource = createStreamSource(context, fastAudio, mediaId)
+        return MergingMediaSource(videoSource, audioSource)
+    }
+
+    val picked = StreamSelection.pickShorts(info)
     val video = picked.video
     val audio = picked.audio
     if (video != null && audio != null && !video.content.isNullOrBlank() && !audio.content.isNullOrBlank()) {
