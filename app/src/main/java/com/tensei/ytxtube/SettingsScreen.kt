@@ -15,7 +15,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,7 +31,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -318,79 +316,6 @@ private fun DropletTogglePill(
 }
 
 @Composable
-private fun QualityPickerRow(
-    title: String,
-    activeLabel: String,
-    options: List<Pair<Int?, String>>,
-    selectedHeight: Int?,
-    isAutoSelected: Boolean,
-    isLight: Boolean,
-    onSelect: (Int?) -> Unit,
-) {
-    val c = MaterialTheme.colorScheme
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(c.onSurface.copy(alpha = 0.05f))
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = title,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = c.onSurface,
-            )
-            Text(
-                text = activeLabel,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = c.primary,
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            options.forEach { (heightVal, label) ->
-                val isSelected = if (heightVal == null) isAutoSelected else (!isAutoSelected && selectedHeight == heightVal)
-                Box(
-                    modifier = Modifier
-                        .height(30.dp)
-                        .clip(CircleShape)
-                        .auroraWaterDroplet(
-                            isLight = isLight,
-                            accent = if (isSelected) Color(0xFF39C2F0) else null,
-                            selected = isSelected,
-                        )
-                        .clickable(interactionSource = null, indication = null) {
-                            onSelect(heightVal)
-                        }
-                        .padding(horizontal = 11.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = Color(0xFF12151C),
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun SettingsScreen(
     onBack: () -> Unit,
     onSignIn: () -> Unit,
@@ -422,7 +347,7 @@ fun SettingsScreen(
 
     var themeExpanded by remember { mutableStateOf(true) }
     var refreshExpanded by remember { mutableStateOf(true) }
-    var generalModExpanded by remember { mutableStateOf(true) }
+    var generalModExpanded by remember { mutableStateOf(false) }
     var languageExpanded by remember { mutableStateOf(false) }
     var storageExpanded by remember { mutableStateOf(false) }
 
@@ -440,15 +365,9 @@ fun SettingsScreen(
         )
     }
 
-    var videoQualityMode by remember { mutableStateOf(QualityPreference.videoQualityMode) }
-    var specificVideoHeight by remember { mutableStateOf(QualityPreference.specificVideoHeight ?: 360) }
-    var shortsQualityMode by remember { mutableStateOf(QualityPreference.shortsQualityMode) }
-    var specificShortsHeight by remember { mutableStateOf(QualityPreference.specificShortsHeight ?: 1080) }
-
     LaunchedEffect(Unit) {
         ThemeSettings.init(context)
         LanguageSettings.init(context)
-        QualityPreference.init(context)
         themeMode = ThemeSettings.mode
         refreshHz = RefreshRateSettings.targetHz
         langCode = LanguageSettings.currentCode
@@ -456,10 +375,6 @@ fun SettingsScreen(
         systemFont = ThemeSettings.useSystemFont
         pipEnabled = PipSettings.enabled
         liquidMini = MiniPlayerSettings.useLiquidMiniPlayer
-        videoQualityMode = QualityPreference.videoQualityMode
-        specificVideoHeight = QualityPreference.specificVideoHeight ?: 360
-        shortsQualityMode = QualityPreference.shortsQualityMode
-        specificShortsHeight = QualityPreference.specificShortsHeight ?: 1080
     }
 
     fun applyRefreshRate(hz: Int) {
@@ -899,6 +814,10 @@ fun SettingsScreen(
                 }
             }
 
+            item(key = "quality_section") {
+                VideoAndShortsQualitySection(isLight = isLight)
+            }
+
             item(key = "general_mod_section") {
                 Text(
                     text = I18n.t("player_interface", "Player & Interface"),
@@ -945,7 +864,7 @@ fun SettingsScreen(
                                 color = c.onSurface,
                             )
                             Text(
-                                "Default video & Shorts quality, font, gestures & PIP",
+                                I18n.t("general_modification_sub", "Font, gestures, quality & downloads"),
                                 fontSize = 12.5.sp,
                                 color = c.onSurfaceVariant,
                                 maxLines = 1,
@@ -971,61 +890,6 @@ fun SettingsScreen(
                                 .padding(top = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            val videoQualityOptions = listOf(
-                                null to "Auto",
-                                360 to "360p",
-                                480 to "480p",
-                                720 to "720p",
-                                1080 to "1080p",
-                                1440 to "1440p",
-                                2160 to "2160p",
-                            )
-                            QualityPickerRow(
-                                title = "Default Video Quality",
-                                activeLabel = if (videoQualityMode == PlaybackQualityMode.AUTO) "Auto" else "${specificVideoHeight}p",
-                                options = videoQualityOptions,
-                                selectedHeight = specificVideoHeight,
-                                isAutoSelected = videoQualityMode == PlaybackQualityMode.AUTO,
-                                isLight = isLight,
-                                onSelect = { h ->
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    if (h == null) {
-                                        QualityPreference.updateVideoQualityMode(PlaybackQualityMode.AUTO)
-                                        videoQualityMode = PlaybackQualityMode.AUTO
-                                    } else {
-                                        QualityPreference.setSpecificVideoQuality(h)
-                                        videoQualityMode = PlaybackQualityMode.SPECIFIC
-                                        specificVideoHeight = h
-                                    }
-                                },
-                            )
-
-                            val shortsQualityOptions = listOf(
-                                null to "Auto",
-                                480 to "480p",
-                                720 to "720p",
-                                1080 to "1080p",
-                            )
-                            QualityPickerRow(
-                                title = "Default Shorts Quality",
-                                activeLabel = if (shortsQualityMode == PlaybackQualityMode.AUTO) "Auto" else "${specificShortsHeight}p",
-                                options = shortsQualityOptions,
-                                selectedHeight = specificShortsHeight,
-                                isAutoSelected = shortsQualityMode == PlaybackQualityMode.AUTO,
-                                isLight = isLight,
-                                onSelect = { h ->
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    if (h == null) {
-                                        QualityPreference.updateShortsQualityMode(PlaybackQualityMode.AUTO)
-                                        shortsQualityMode = PlaybackQualityMode.AUTO
-                                    } else {
-                                        QualityPreference.setSpecificShortsQuality(h)
-                                        shortsQualityMode = PlaybackQualityMode.SPECIFIC
-                                        specificShortsHeight = h
-                                    }
-                                },
-                            )
-
                             DropletTogglePill(
                                 label = I18n.t("use_system_font", "Use System Font"),
                                 enabled = systemFont,
