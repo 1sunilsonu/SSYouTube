@@ -1,7 +1,10 @@
 package com.tensei.ytxtube
 
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Environment
 import android.view.TextureView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
@@ -500,7 +503,6 @@ fun ShortsScreen(
     val comments = remember { CommentsState(scope) }
     var commentsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(commentsOpen) { onCommentsOpenChange(commentsOpen) }
-    var overlayWasPlaying by remember { mutableStateOf(false) }
     var scrubbing by remember { mutableStateOf(false) }
     var scrubPosition by remember { mutableLongStateOf(0L) }
 
@@ -541,7 +543,7 @@ fun ShortsScreen(
     }
 
     fun startSafeShortDownload(item: VideoItem) {
-        Toast.makeText(context, "Starting Short download...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "Downloading Short...", Toast.LENGTH_SHORT).show()
         scope.launch(Dispatchers.IO) {
             val loadedInfo = info ?: StreamCache.get(item.id) ?: runCatching {
                 StreamCache.getOrLoad(item.id)
@@ -557,7 +559,7 @@ fun ShortsScreen(
 
             withContext(Dispatchers.Main) {
                 if (streamUrl.isNullOrBlank()) {
-                    Toast.makeText(context, "Download link unavailable for this Short.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Couldn't get download link for this Short.", Toast.LENGTH_SHORT).show()
                     return@withContext
                 }
                 runCatching {
@@ -566,33 +568,23 @@ fun ShortsScreen(
                         .trim()
                         .ifBlank { "Short_${item.id}" }
                         .take(45)
-                    val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
-                    val req = android.app.DownloadManager.Request(android.net.Uri.parse(streamUrl))
+                    val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                    val req = DownloadManager.Request(Uri.parse(streamUrl))
                         .setTitle(safeTitle)
-                        .setDescription("Downloading Short")
+                        .setDescription("Saving Short video")
                         .addRequestHeader("User-Agent", Net.USER_AGENT)
-                        .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                         .setDestinationInExternalPublicDir(
-                            android.os.Environment.DIRECTORY_DOWNLOADS,
+                            Environment.DIRECTORY_DOWNLOADS,
                             "$safeTitle.mp4"
                         )
                     dm.enqueue(req)
-                    Toast.makeText(context, "Downloading to Downloads/$safeTitle.mp4", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Saved to Downloads/$safeTitle.mp4", Toast.LENGTH_SHORT).show()
                 }.onFailure {
-                    Toast.makeText(context, "Couldn't start download.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Download failed.", Toast.LENGTH_SHORT).show()
                 }
             }
         }
-    }
-
-    fun pauseForOverlay() {
-        overlayWasPlaying = exo.playWhenReady
-        if (overlayWasPlaying) exo.pause()
-    }
-
-    fun resumeAfterOverlayPanel() {
-        if (overlayWasPlaying && active) exo.playWhenReady = true
-        overlayWasPlaying = false
     }
 
     DisposableEffect(exo) {
@@ -881,8 +873,8 @@ fun ShortsScreen(
                         } else {
                             9f / 16f
                         }
-                        val isVertical = ratio <= 0.85f
-                        if (!isVertical) {
+                        val isPortraitShort = ratio <= 0.85f
+                        if (!isPortraitShort) {
                             AsyncImage(
                                 model = item.thumbnail ?: feedThumbnailUrl(item.id),
                                 contentDescription = null,
@@ -896,7 +888,7 @@ fun ShortsScreen(
                         AsyncImage(
                             model = item.thumbnail ?: feedThumbnailUrl(item.id),
                             contentDescription = null,
-                            contentScale = if (isVertical) ContentScale.Crop else ContentScale.Fit,
+                            contentScale = if (isPortraitShort) ContentScale.Crop else ContentScale.Fit,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -1115,7 +1107,7 @@ fun ShortsScreen(
                             onShare = { share(item) },
                             onComments = {
                                 if (!isCurrentPage) return@ShortsRail
-                                pauseForOverlay()
+                                exo.pause()
                                 comments.load(item.id)
                                 commentsOpen = true
                             },
@@ -1271,7 +1263,7 @@ fun ShortsScreen(
                 partialTop = 0.dp,
                 onClose = {
                     commentsOpen = false
-                    resumeAfterOverlayPanel()
+                    if (active) exo.playWhenReady = true
                 },
                 creatorAvatar = info?.uploaderAvatars?.maxByOrNull { it.width }?.url,
                 creatorName = info?.uploaderName.orEmpty(),
@@ -1554,21 +1546,21 @@ private fun PersistentShortsSurface(
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
-        val ratio = if (video.width > 0 && video.height > 0) {
+        val hasDimensions = video.width > 0 && video.height > 0
+        val ratio = if (hasDimensions) {
             (video.width * video.pixelWidthHeightRatio) / video.height
         } else {
             9f / 16f
         }
         val containerRatio = if (maxHeight.value > 0f) maxWidth / maxHeight else ratio
-        val isVertical = ratio <= 0.85f
+        val isPortraitShort = ratio <= 0.85f
 
-        // Vertical Shorts fill edge-to-edge without stretching; square/landscape Shorts preserve natural aspect ratio
-        val videoWidth = if (isVertical) {
+        val videoWidth = if (!hasDimensions || isPortraitShort) {
             if (ratio <= containerRatio) maxWidth else maxHeight * ratio
         } else {
             if (ratio >= containerRatio) maxWidth else maxHeight * ratio
         }
-        val videoHeight = if (isVertical) {
+        val videoHeight = if (!hasDimensions || isPortraitShort) {
             if (ratio <= containerRatio) maxWidth / ratio else maxHeight
         } else {
             if (ratio >= containerRatio) maxWidth / ratio else maxHeight
@@ -1594,10 +1586,10 @@ private class ShortsPreloader(context: Context) {
     private val loadControl = DefaultLoadControl.Builder()
         .setAllocator(DefaultAllocator(true, 64 * 1024))
         .setBufferDurationsMs(
-            350,
+            400,
             6_000,
-            100,
-            220,
+            120,
+            250,
         )
         .setBackBuffer(2_000, true)
         .setPrioritizeTimeOverSizeThresholds(true)
