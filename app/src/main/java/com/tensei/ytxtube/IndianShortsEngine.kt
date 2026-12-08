@@ -113,7 +113,6 @@ object IndianShortsEngine {
         val saved = context
             .getSharedPreferences("ssyoutube_quality_prefs", Context.MODE_PRIVATE)
             .getInt("default_shorts_height", 0)
-        // 0 = Auto (fast 720p H.264 for zero-stutter playback); otherwise exact user setting
         return if (saved > 0) saved else 720
     }
 
@@ -127,7 +126,6 @@ object IndianShortsEngine {
         )
         if (blockedLongForm.any { it in lower }) return false
         if (v.durationSec > 61) return false
-        // Filter out low-view non-viral uploads when view count is available
         if (v.views in 0..15_000L) return false
         return true
     }
@@ -285,7 +283,6 @@ object IndianShortsEngine {
         val blockedIds = getAllExcluded(exclude)
 
         coroutineScope {
-            // 1. India Trending Shorts shelves (FEtrending gl=IN)
             val trendingDef = async {
                 withTimeoutOrNull(4_500L) {
                     val tok = trendingContinuationToken?.takeIf { it !in usedTokens }
@@ -305,7 +302,6 @@ object IndianShortsEngine {
                 }.orEmpty()
             }
 
-            // 2. Official Indian FEshorts feed with paginated continuation
             val feShortsDef = async {
                 withTimeoutOrNull(4_800L) {
                     val tok = continuationToken?.takeIf { it !in usedTokens }
@@ -337,7 +333,6 @@ object IndianShortsEngine {
                 }.orEmpty()
             }
 
-            // 3. Built-in InnerTube Shorts stream
             val innerTubeDef = async {
                 withTimeoutOrNull(4_200L) {
                     runCatching {
@@ -350,7 +345,6 @@ object IndianShortsEngine {
                 }.orEmpty()
             }
 
-            // 4. Forward-advancing Indian Reel Watch Sequence (never repeats a seed)
             val seqDef = async {
                 withTimeoutOrNull(4_000L) {
                     val seq = sequenceParams?.takeIf { it !in usedTokens }
@@ -383,12 +377,10 @@ object IndianShortsEngine {
                 .filter { it.id !in blockedIds && isViralVerticalShort(it) }
                 .sortedByDescending { it.views }
 
-            // Mix top viral items with randomized order so high-view trending Shorts come first without repeats
             val topHalf = primaryPool.take(14).shuffled()
             val restHalf = primaryPool.drop(14).shuffled()
             (topHalf + restHalf).forEach { merged.putIfAbsent(it.id, it) }
 
-            // 5. High-view viral Indian #shorts fallback using native Shorts duration filter (sp = EgIYAQ%3D%3D)
             if (merged.size < 8) {
                 val q1 = viralIndianQueries[queryCursor % viralIndianQueries.size]
                 val q2 = viralIndianQueries[(queryCursor + 4) % viralIndianQueries.size]
