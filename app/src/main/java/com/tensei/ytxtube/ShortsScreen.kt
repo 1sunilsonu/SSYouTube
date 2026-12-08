@@ -1,11 +1,7 @@
 package com.tensei.ytxtube
 
-import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
-import android.os.Environment
-import android.view.TextureView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
@@ -28,7 +24,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -105,7 +100,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -134,8 +128,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.Stream
@@ -156,173 +148,14 @@ private class ShortsFeedState(
     var error by mutableStateOf<String?>(null)
         private set
     private var loaded = false
-    private var batchCursor = 0
-    private var innerTubeToken: String? = null
-    private var lastSeedId: String? = seed?.id
-
     private val seen = HashSet<String>()
-
-    private val curatedViralQueries = listOf(
-        "viral shorts india trending",
-        "bollywood song shorts official",
-        "arijit singh shorts status",
-        "punjabi song shorts official",
-        "cricket viral shorts india",
-        "stand up comedy shorts india",
-        "rajasthani song shorts",
-        "indian viral comedy shorts",
-        "hindi romantic song shorts",
-        "south movie scene shorts hindi",
-    )
-
-    private fun isSpamLowQuality(v: VideoItem): Boolean {
-        val hashtags = v.title.count { it == '#' }
-        val lower = v.title.lowercase()
-        val hasSpamTags = "#viralshorts" in lower || "#viralvideo" in lower || "#youtubeshorts" in lower
-        if (hashtags >= 4) return true
-        if (hasSpamTags && v.views in 0..15_000L) return true
-        if (v.views in 0..1_000L) return true
-        return false
-    }
-
-    private fun isShortFormat(v: VideoItem): Boolean {
-        if (v.isLive) return false
-        if (isSpamLowQuality(v)) return false
-        if (v.durationSec in 5..65) return true
-        if (v.durationSec <= 0) {
-            val t = v.title.lowercase()
-            return t.contains("#short") || t.contains("shorts")
-        }
-        return false
-    }
-
-    private suspend fun fetchNativeFeShorts(exclude: Set<String>): List<VideoItem> {
-        return withTimeoutOrNull(4_000L) {
-            runCatching {
-                val root = InnerTube.postAny("browse", JSONObject().put("browseId", "FEshorts"))
-                val parsed = InnerTube.parseShorts(root)
-                if (!parsed.next.isNullOrBlank()) {
-                    innerTubeToken = parsed.next
-                }
-                parsed.videos
-                    .filter { it.id !in exclude && !it.isLive && !isSpamLowQuality(it) }
-                    .shuffled()
-            }.getOrDefault(emptyList())
-        }.orEmpty()
-    }
-
-    private suspend fun fetchReelSequenceShorts(seedId: String?, exclude: Set<String>): List<VideoItem> {
-        val vid = seedId?.takeIf { it.length == 11 } ?: return emptyList()
-        return withTimeoutOrNull(3_500L) {
-            runCatching {
-                val body = JSONObject().put("seedVideoId", vid)
-                val root = InnerTube.postAny("reel/reel_watch_sequence", body)
-                InnerTube.parseShorts(root).videos
-                    .filter { it.id !in exclude && !it.isLive && !isSpamLowQuality(it) }
-            }.getOrDefault(emptyList())
-        }.orEmpty()
-    }
-
-    private suspend fun searchShortsForQuery(query: String, exclude: Set<String>): List<VideoItem> {
-        val page = withTimeoutOrNull(3_800L) {
-            runCatching { YouTube.searchPage(query, null) }.getOrNull()
-        } ?: return emptyList()
-
-        val strict = page.videos.filter { it.id !in exclude && isShortFormat(it) }
-        val pool = if (strict.size >= 3) {
-            strict
-        } else {
-            page.videos.filter { it.id !in exclude && !it.isLive && !isSpamLowQuality(it) && it.durationSec <= 70 }
-        }
-        return pool.sortedByDescending { it.views }.take(12).shuffled()
-    }
-
-    private suspend fun fetchPersonalizedOfficialShorts(ctx: Context?, exclude: Set<String>): List<VideoItem> {
-        ctx?.let {
-            runCatching { SearchHistory.init(it) }
-            runCatching { UserTasteStore.ensureInit(it) }
-        }
-
-        val searches = runCatching { SearchHistory.queries }.getOrDefault(emptyList())
-        val watched = runCatching { UserTasteStore.snapshot() }.getOrDefault(emptyList())
-
-        val searchQuery = if (searches.isNotEmpty()) {
-            val raw = searches[batchCursor % searches.size].trim()
-            if (raw.contains("short", ignoreCase = true)) raw else "$raw shorts"
-        } else null
-
-        val tasteQuery = if (watched.isNotEmpty()) {
-            val entry = watched[batchCursor % watched.size]
-            val topic = entry.topic.ifBlank { entry.channel }.trim()
-            if (topic.isNotBlank()) "$topic shorts" else null
-        } else null
-
-        val curated1 = curatedViralQueries[batchCursor % curatedViralQueries.size]
-        val curated2 = curatedViralQueries[(batchCursor + 4) % curatedViralQueries.size]
-        val tokenSnapshot = innerTubeToken
-        val seedSnapshot = lastSeedId
-        batchCursor++
-
-        return coroutineScope {
-            val nativeDef = async { fetchNativeFeShorts(exclude).take(16) }
-            val innerTubeDef = async {
-                withTimeoutOrNull(4_000L) {
-                    runCatching {
-                        val page = InnerTube.shorts(tokenSnapshot, exclude)
-                        innerTubeToken = page.next
-                        page.videos.filter { it.id !in exclude && !it.isLive && !isSpamLowQuality(it) }
-                    }.getOrDefault(emptyList())
-                }.orEmpty().take(16)
-            }
-            val reelSeqDef = async { fetchReelSequenceShorts(seedSnapshot, exclude).take(14) }
-            val searchDef = async {
-                if (!searchQuery.isNullOrBlank()) searchShortsForQuery(searchQuery, exclude).take(8) else emptyList()
-            }
-            val tasteDef = async {
-                if (!tasteQuery.isNullOrBlank() && tasteQuery != searchQuery) {
-                    searchShortsForQuery(tasteQuery, exclude).take(6)
-                } else emptyList()
-            }
-            val curatedDef1 = async { searchShortsForQuery(curated1, exclude).take(8) }
-            val curatedDef2 = async { searchShortsForQuery(curated2, exclude).take(8) }
-
-            val fromNative = nativeDef.await()
-            val fromInnerTube = innerTubeDef.await()
-            val fromReelSeq = reelSeqDef.await()
-            val fromSearch = searchDef.await()
-            val fromTaste = tasteDef.await()
-            val fromCurated1 = curatedDef1.await()
-            val fromCurated2 = curatedDef2.await()
-
-            val merged = ArrayList<VideoItem>()
-            val batchIds = HashSet<String>()
-            fun addUnique(v: VideoItem?) {
-                if (v != null && v.id !in exclude && batchIds.add(v.id)) {
-                    merged.add(v)
-                }
-            }
-
-            val maxRows = 16
-            for (i in 0 until maxRows) {
-                addUnique(fromNative.getOrNull(i))
-                addUnique(fromInnerTube.getOrNull(i))
-                addUnique(fromReelSeq.getOrNull(i))
-                addUnique(fromSearch.getOrNull(i))
-                addUnique(fromTaste.getOrNull(i))
-                addUnique(fromCurated1.getOrNull(i))
-                addUnique(fromCurated2.getOrNull(i))
-            }
-            merged.firstOrNull()?.id?.let { lastSeedId = it }
-            merged
-        }
-    }
 
     fun load(ctx: Context? = null) {
         if (loading || loaded) return
         loading = true
         error = null
         scope.launch {
-            val items = fetchPersonalizedOfficialShorts(ctx, seen)
+            val items = IndianShortsEngine.fetchRandomIndianShorts(seen, videos, seed?.id)
             val merged = merge(items)
             if (merged.isNotEmpty()) {
                 videos = merged
@@ -340,17 +173,17 @@ private class ShortsFeedState(
         if (refreshing || loading) return
         refreshing = true
         error = null
-        innerTubeToken = null
+        IndianShortsEngine.reset()
         scope.launch {
-            val fresh = fetchPersonalizedOfficialShorts(ctx, seen)
-            val list = if (fresh.isNotEmpty()) fresh else fetchPersonalizedOfficialShorts(ctx, emptySet())
+            val fresh = IndianShortsEngine.fetchRandomIndianShorts(seen, videos, seed?.id)
+            val list = if (fresh.isNotEmpty()) fresh else IndianShortsEngine.fetchRandomIndianShorts(emptySet(), videos, seed?.id)
             if (list.isNotEmpty()) {
                 videos = list
                 seen += list.map { it.id }
                 loaded = true
                 error = null
             } else {
-                error = "Couldn't load new Shorts. Check your connection."
+                error = "Couldn't load new Shorts."
             }
             refreshing = false
         }
@@ -368,7 +201,7 @@ private class ShortsFeedState(
         loading = true
         scope.launch {
             val known = videos.mapTo(HashSet()) { it.id }
-            val newItems = fetchPersonalizedOfficialShorts(ctx, known)
+            val newItems = IndianShortsEngine.fetchRandomIndianShorts(known, videos, seed?.id)
             if (newItems.isNotEmpty()) {
                 videos = videos + newItems
                 seen += newItems.map { it.id }
@@ -538,51 +371,6 @@ fun ShortsScreen(
             val target = if (next) LikeStatus.Like else LikeStatus.None
             scope.launch {
                 runCatching { InnerTube.setLike(item.id, target) }
-            }
-        }
-    }
-
-    fun startSafeShortDownload(item: VideoItem) {
-        Toast.makeText(context, "Downloading Short...", Toast.LENGTH_SHORT).show()
-        scope.launch(Dispatchers.IO) {
-            val loadedInfo = info ?: StreamCache.get(item.id) ?: runCatching {
-                StreamCache.getOrLoad(item.id)
-            }.getOrNull()
-            val streamUrl = loadedInfo?.videoStreams
-                ?.filter { it.isUrl && !it.content.isNullOrBlank() }
-                ?.maxByOrNull { it.height }
-                ?.content
-                ?: loadedInfo?.videoOnlyStreams
-                    ?.filter { it.isUrl && !it.content.isNullOrBlank() }
-                    ?.maxByOrNull { it.height }
-                    ?.content
-
-            withContext(Dispatchers.Main) {
-                if (streamUrl.isNullOrBlank()) {
-                    Toast.makeText(context, "Couldn't get download link for this Short.", Toast.LENGTH_SHORT).show()
-                    return@withContext
-                }
-                runCatching {
-                    val safeTitle = (loadedInfo?.name ?: item.title)
-                        .replace(Regex("[^a-zA-Z0-9._ -]"), "")
-                        .trim()
-                        .ifBlank { "Short_${item.id}" }
-                        .take(45)
-                    val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                    val req = DownloadManager.Request(Uri.parse(streamUrl))
-                        .setTitle(safeTitle)
-                        .setDescription("Saving Short video")
-                        .addRequestHeader("User-Agent", Net.USER_AGENT)
-                        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                        .setDestinationInExternalPublicDir(
-                            Environment.DIRECTORY_DOWNLOADS,
-                            "$safeTitle.mp4"
-                        )
-                    dm.enqueue(req)
-                    Toast.makeText(context, "Saved to Downloads/$safeTitle.mp4", Toast.LENGTH_SHORT).show()
-                }.onFailure {
-                    Toast.makeText(context, "Download failed.", Toast.LENGTH_SHORT).show()
-                }
             }
         }
     }
@@ -791,7 +579,7 @@ fun ShortsScreen(
                     },
             ) {
                 if (playError == null) {
-                    PersistentShortsSurface(
+                    VerticalShortsVideoSurface(
                         player = exo,
                         video = activeVideoSize,
                         modifier = Modifier.fillMaxSize(),
@@ -823,6 +611,8 @@ fun ShortsScreen(
                     refractionHeight = 9.dp,
                     refractionAmount = 14.dp,
                 )
+                val activeBackdrop = if (isCurrentPage && !pager.isScrollInProgress) sharedBackdrop else null
+
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -1062,7 +852,7 @@ fun ShortsScreen(
                                 feed.refresh(context)
                                 scope.launch { if (feed.videos.isNotEmpty()) pager.scrollToPage(0) }
                             },
-                            backdrop = if (isCurrentPage) sharedBackdrop else null,
+                            backdrop = activeBackdrop,
                             glass = glass,
                         )
                     }
@@ -1112,9 +902,9 @@ fun ShortsScreen(
                                 commentsOpen = true
                             },
                             onDownload = {
-                                if (isCurrentPage) startSafeShortDownload(item)
+                                if (isCurrentPage) IndianShortsEngine.downloadShortSafely(context, scope, item, info)
                             },
-                            backdrop = if (isCurrentPage) sharedBackdrop else null,
+                            backdrop = activeBackdrop,
                             glass = glass,
                         )
 
@@ -1539,48 +1329,6 @@ private fun countLabel(value: Long, fallback: String = "Like"): String = when {
     else -> value.toString()
 }
 
-@Composable
-private fun PersistentShortsSurface(
-    player: ExoPlayer,
-    video: VideoSize,
-    modifier: Modifier = Modifier,
-) {
-    BoxWithConstraints(modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
-        val hasDimensions = video.width > 0 && video.height > 0
-        val ratio = if (hasDimensions) {
-            (video.width * video.pixelWidthHeightRatio) / video.height
-        } else {
-            9f / 16f
-        }
-        val containerRatio = if (maxHeight.value > 0f) maxWidth / maxHeight else ratio
-        val isPortraitShort = ratio <= 0.85f
-
-        val videoWidth = if (!hasDimensions || isPortraitShort) {
-            if (ratio <= containerRatio) maxWidth else maxHeight * ratio
-        } else {
-            if (ratio >= containerRatio) maxWidth else maxHeight * ratio
-        }
-        val videoHeight = if (!hasDimensions || isPortraitShort) {
-            if (ratio <= containerRatio) maxWidth / ratio else maxHeight
-        } else {
-            if (ratio >= containerRatio) maxWidth / ratio else maxHeight
-        }
-
-        AndroidView(
-            factory = { context ->
-                TextureView(context).apply {
-                    runCatching { player.setVideoTextureView(this) }
-                }
-            },
-            modifier = Modifier.size(videoWidth, videoHeight),
-            update = { view ->
-                view.requestLayout()
-            },
-            onRelease = { view -> runCatching { player.clearVideoTextureView(view) } },
-        )
-    }
-}
-
 @OptIn(UnstableApi::class)
 private class ShortsPreloader(context: Context) {
     private val loadControl = DefaultLoadControl.Builder()
@@ -1728,12 +1476,7 @@ private fun createStreamSource(context: Context, stream: Stream, mediaId: String
 
 @OptIn(UnstableApi::class)
 private fun shortsSource(context: Context, info: StreamInfo, mediaId: String): MediaSource? {
-    val mode = QualityPreference.shortsQualityMode
-    val maxTier = when (mode) {
-        PlaybackQualityMode.DATA_SAVER -> 480
-        PlaybackQualityMode.SPECIFIC -> QualityPreference.specificShortsHeight ?: 1080
-        else -> 1080
-    }
+    val maxTier = IndianShortsEngine.preferredShortsMaxHeight(context)
 
     val sdrDashVideos = info.videoOnlyStreams.filter {
         it.isUrl &&
@@ -1741,7 +1484,7 @@ private fun shortsSource(context: Context, info: StreamInfo, mediaId: String): M
             it.height > 0 &&
             !HdrSupport.isHdrCodec(it)
     }
-    val fastVideo = if (mode == PlaybackQualityMode.DATA_SAVER) {
+    val fastVideo = if (maxTier <= 480) {
         sdrDashVideos.minByOrNull { qualityTier(it.width, it.height) }
     } else {
         sdrDashVideos
