@@ -235,20 +235,6 @@ private fun calculateCacheMb(context: Context): Long {
     return bytes / (1024L * 1024L)
 }
 
-private fun savePipPref(context: Context, enabled: Boolean) {
-    context.getSharedPreferences("pip_settings", Context.MODE_PRIVATE)
-        .edit()
-        .putBoolean("enabled", enabled)
-        .apply()
-}
-
-private fun saveLiquidMiniPref(context: Context, enabled: Boolean) {
-    context.getSharedPreferences("mini_player_settings", Context.MODE_PRIVATE)
-        .edit()
-        .putBoolean("liquid_mini_player", enabled)
-        .apply()
-}
-
 private fun openDeveloperTelegram(context: Context) {
     val uri = Uri.parse(DEVELOPER_TELEGRAM_URL)
     val telegramIntent = Intent(Intent.ACTION_VIEW, uri).apply {
@@ -356,8 +342,8 @@ fun SettingsScreen(
     var langCode by remember { mutableStateOf(LanguageSettings.currentCode) }
     var cacheMb by remember { mutableStateOf(calculateCacheMb(context)) }
     var systemFont by remember { mutableStateOf(ThemeSettings.useSystemFont) }
-    var pipEnabled by remember { mutableStateOf(PipSettings.enabled) }
-    var liquidMini by remember { mutableStateOf(MiniPlayerSettings.useLiquidMiniPlayer) }
+    var pipEnabled by remember { mutableStateOf(PipPref.enabled) }
+    var liquidMini by remember { mutableStateOf(LiquidMiniPlayerPref.enabled) }
     var gesturesEnabled by remember {
         mutableStateOf(
             context.getSharedPreferences("player_prefs", Context.MODE_PRIVATE)
@@ -368,13 +354,15 @@ fun SettingsScreen(
     LaunchedEffect(Unit) {
         ThemeSettings.init(context)
         LanguageSettings.init(context)
+        LiquidMiniPlayerPref.init(context)
+        PipPref.init(context)
         themeMode = ThemeSettings.mode
         refreshHz = RefreshRateSettings.targetHz
         langCode = LanguageSettings.currentCode
         cacheMb = calculateCacheMb(context)
         systemFont = ThemeSettings.useSystemFont
-        pipEnabled = PipSettings.enabled
-        liquidMini = MiniPlayerSettings.useLiquidMiniPlayer
+        pipEnabled = PipPref.enabled
+        liquidMini = LiquidMiniPlayerPref.enabled
     }
 
     fun applyRefreshRate(hz: Int) {
@@ -920,7 +908,7 @@ fun SettingsScreen(
                                 onClick = {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     pipEnabled = !pipEnabled
-                                    savePipPref(context, pipEnabled)
+                                    PipPref.set(context, pipEnabled)
                                 },
                             )
                             DropletTogglePill(
@@ -930,7 +918,7 @@ fun SettingsScreen(
                                 onClick = {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     liquidMini = !liquidMini
-                                    saveLiquidMiniPref(context, liquidMini)
+                                    LiquidMiniPlayerPref.set(context, liquidMini)
                                 },
                             )
                         }
