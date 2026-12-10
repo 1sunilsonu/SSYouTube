@@ -1,1166 +1,1540 @@
 package com.tensei.ytxtube
 
-import android.content.ComponentName
-import android.util.Log
+import android.Manifest
+import android.app.Activity
+import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
+import android.os.Bundle
+import android.view.HapticFeedbackConstants
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.tappableElement
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.core.net.toUri
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.VideoSize
-import androidx.media3.session.MediaController
-import androidx.media3.session.SessionToken
-import kotlin.math.min
+import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlinx.coroutines.CoroutineExceptionHandler
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
-@Stable
-class PlayerState(private val scope: CoroutineScope) {
-    private val crashGuard = CoroutineExceptionHandler { _, throwable ->
-        Log.w(TAG, "Recovered from background player coroutine error", throwable)
-        isBuffering = false
-        loading = false
+object LiquidMiniPlayerPref {
+    private const val PREFS_NAME = "mini_player_settings"
+    private const val KEY_ENABLED = "liquid_mini_player"
+    private var initialized = false
+    var enabled by mutableStateOf(false)
+        private set
+
+    fun init(context: Context) {
+        if (initialized) return
+        initialized = true
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val fallback = runCatching { MiniPlayerSettings.useLiquidMiniPlayer }.getOrDefault(false)
+        val value = if (prefs.contains(KEY_ENABLED)) prefs.getBoolean(KEY_ENABLED, fallback) else fallback
+        enabled = value
+        syncLegacy(context, value)
     }
-    private val safeScope = CoroutineScope(scope.coroutineContext + SupervisorJob() + crashGuard)
 
-    var controller by mutableStateOf<MediaController?>(null)
-        internal set
+    fun set(context: Context, value: Boolean) {
+        initialized = true
+        enabled = value
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ENABLED, value)
+            .apply()
+        syncLegacy(context, value)
+    }
 
-    var current by mutableStateOf<VideoItem?>(null)
-        private set
-    var details by mutableStateOf<VideoDetails?>(null)
-        private set
-    var loading by mutableStateOf(false)
-        private set
-    var error by mutableStateOf<String?>(null)
-        private set
-
-    var isPlaying by mutableStateOf(false)
-        private set
-    var isBuffering by mutableStateOf(false)
-        private set
-    var positionMs by mutableLongStateOf(0L)
-        private set
-    var bufferedMs by mutableLongStateOf(0L)
-        private set
-    var durationMs by mutableLongStateOf(0L)
-        private set
-
-    var speed by mutableFloatStateOf(1f)
-        private set
-    var loopEnabled by mutableStateOf(false)
-        private set
-    var shuffleEnabled by mutableStateOf(false)
-        private set
-    var isMusicMode by mutableStateOf(false)
-    var autoPlayEnabled by mutableStateOf(true)
-        private set
-    var videoZoom by mutableFloatStateOf(1f)
-    var zoomToFill by mutableStateOf(false)
-
-    private val recentPlayedIds = LinkedHashSet<String>()
-    private var autoAdvancing = false
-
-    private fun recordPlayedId(id: String?) {
-        if (id.isNullOrBlank()) return
-        recentPlayedIds.remove(id)
-        recentPlayedIds.add(id)
-        while (recentPlayedIds.size > 50) {
-            val first = recentPlayedIds.firstOrNull() ?: break
-            recentPlayedIds.remove(first)
+    private fun syncLegacy(context: Context, value: Boolean) {
+        runCatching {
+            val clazz = MiniPlayerSettings::class.java
+            clazz.methods.firstOrNull {
+                (it.name == "updateUseLiquidMiniPlayer" || it.name == "setUseLiquidMiniPlayer") && it.parameterCount == 1
+            }?.invoke(MiniPlayerSettings, value)
+            clazz.declaredFields.forEach { field ->
+                field.isAccessible = true
+                val held = field.get(MiniPlayerSettings)
+                if (held is MutableState<*>) {
+                    @Suppress("UNCHECKED_CAST")
+                    (held as MutableState<Boolean>).value = value
+                } else if (field.type == Boolean::class.javaPrimitiveType || field.type == Boolean::class.java) {
+                    field.setBoolean(MiniPlayerSettings, value)
+                }
+            }
+            clazz.methods.firstOrNull { it.name == "init" && it.parameterCount == 1 }
+                ?.invoke(MiniPlayerSettings, context)
         }
     }
+}
 
-    fun resetZoom() { videoZoom = 1f; zoomToFill = false }
+object PipPref {
+    private const val PREFS_NAME = "pip_settings"
+    private const val KEY_ENABLED = "enabled"
+    private var initialized = false
+    var enabled by mutableStateOf(true)
+        private set
 
-    fun toggleZoomToFill() {
-        zoomToFill = !zoomToFill
-        actionMessage = if (zoomToFill) "Zoomed to fill screen" else "Fit to screen"
+    fun init(context: Context) {
+        if (initialized) return
+        initialized = true
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val fallback = runCatching { PipSettings.enabled }.getOrDefault(true)
+        val value = if (prefs.contains(KEY_ENABLED)) prefs.getBoolean(KEY_ENABLED, fallback) else fallback
+        enabled = value
+        syncLegacy(context, value)
     }
 
-    fun toggleAutoPlay() {
-        autoPlayEnabled = !autoPlayEnabled
-        actionMessage = if (autoPlayEnabled) "Autoplay on" else "Autoplay off"
+    fun set(context: Context, value: Boolean) {
+        initialized = true
+        enabled = value
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ENABLED, value)
+            .apply()
+        syncLegacy(context, value)
     }
 
-    fun toggleShuffle() {
-        val player = controller ?: return
-        val next = !player.shuffleModeEnabled
-        player.shuffleModeEnabled = next
-        shuffleEnabled = next
-        actionMessage = if (shuffleEnabled) "Shuffle on" else "Shuffle off"
-    }
-
-    fun skipNext() {
-        val player = controller
-        if (player != null && player.currentMediaItemIndex + 1 < player.mediaItemCount) {
-            player.seekTo(player.currentMediaItemIndex + 1, 0L)
-            player.play()
-            return
+    private fun syncLegacy(context: Context, value: Boolean) {
+        runCatching {
+            val clazz = PipSettings::class.java
+            clazz.methods.firstOrNull {
+                (it.name == "updateEnabled" || it.name == "setEnabled") && it.parameterCount == 1
+            }?.invoke(PipSettings, value)
+            clazz.declaredFields.forEach { field ->
+                field.isAccessible = true
+                val held = field.get(PipSettings)
+                if (held is MutableState<*>) {
+                    @Suppress("UNCHECKED_CAST")
+                    (held as MutableState<Boolean>).value = value
+                } else if (field.type == Boolean::class.javaPrimitiveType || field.type == Boolean::class.java) {
+                    field.setBoolean(PipSettings, value)
+                }
+            }
+            clazz.methods.firstOrNull { it.name == "init" && it.parameterCount == 1 }
+                ?.invoke(PipSettings, context)
         }
-        if (queue.isNotEmpty()) {
-            playFromQueue(0)
+    }
+}
+
+private object ColdStartSplashState {
+    var hasPlayed = false
+}
+
+private fun enforceSmoothRefreshRate(activity: Activity) {
+    runCatching {
+        val target = RefreshRateSettings.targetHz
+        val win = activity.window ?: return@runCatching
+        val lp: WindowManager.LayoutParams = win.attributes
+        val disp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            activity.display
         } else {
-            autoPlayNext()
+            @Suppress("DEPRECATION")
+            activity.windowManager?.defaultDisplay
         }
-    }
-
-    fun skipPrevious() {
-        val player = controller ?: return
-        player.seekTo(0)
-    }
-
-    fun toggleLoop() {
-        val player = controller ?: return
-        val next = if (player.repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
-        player.repeatMode = next
-        loopEnabled = next == Player.REPEAT_MODE_ONE
-        actionMessage = if (loopEnabled) "Loop on" else "Loop off"
-    }
-
-    var speedPanelOpen by mutableStateOf(false)
-
-    var holdSpeedActive by mutableStateOf(false)
-        internal set
-
-    var scrubPreviewMs by mutableStateOf<Long?>(null)
-        internal set
-    var scrubDragging by mutableStateOf(false)
-        internal set
-    private var resumePlayAfterScrub = false
-    private var speedBeforeHold: Float? = null
-    var videoControlsVisible by mutableStateOf(false)
-        internal set
-
-    init {
-        safeScope.launch {
-            snapshotFlow { StreamRecovery.recovering to StreamRecovery.failed }.collect { (_, failed) ->
-                syncFromPlayer()
-                if (failed != null && failed.first == current?.id) {
-                    error = failed.second
-                    isBuffering = false
-                }
+        if (disp != null) {
+            val modes = disp.supportedModes
+            val desiredHz = if (target > 0) target.toFloat() else modes.maxOfOrNull { it.refreshRate } ?: 90f
+            val bestMode = modes
+                .filter { it.physicalWidth == disp.mode.physicalWidth && it.physicalHeight == disp.mode.physicalHeight }
+                .minByOrNull { abs(it.refreshRate - desiredHz) }
+                ?: modes.minByOrNull { abs(it.refreshRate - desiredHz) }
+            if (bestMode != null) {
+                lp.preferredDisplayModeId = bestMode.modeId
+                lp.preferredRefreshRate = bestMode.refreshRate
+                win.attributes = lp
             }
+        } else if (target > 0) {
+            lp.preferredRefreshRate = target.toFloat()
+            win.attributes = lp
         }
     }
+}
 
-    var videoAspect by mutableFloatStateOf(16f / 9f)
-        private set
+class MainActivity : ComponentActivity() {
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    internal var playerHolder: PlayerState? = null
+    internal var shortsPlayerHolder: androidx.media3.exoplayer.ExoPlayer? = null
+    internal var pipController: PipController? = null
+    internal var intentHandler: ((Intent) -> Unit)? = null
 
-    private var aspectFromFrames = false
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        LiquidMiniPlayerPref.init(this)
+        PipPref.init(this)
+        SessionWarmup.init(this)
+        enableEdgeToEdge()
+        RefreshRateSettings.applyToActivity(this)
+        enforceSmoothRefreshRate(this)
+        enableHdrOutput()
 
-    val stageAspect: Float get() = if (AudioOnly.enabled) AudioStageAspect else {
-        min(videoAspect.coerceIn(StageMinAspect, StageMaxAspect), StageFrameAspect)
-    }
-    var firstFrameRendered by mutableStateOf(false)
-        private set
-
-    var playingFormat by mutableStateOf<String?>(null)
-        private set
-
-    var decodedHeight by mutableStateOf<Int?>(null)
-        private set
-
-    var playingFps by mutableStateOf<Int?>(null)
-        private set
-
-    var expanded by mutableStateOf(false)
-
-    var fullscreen by mutableStateOf(false)
-
-    var portraitFullscreen by mutableStateOf(false)
-
-    val portraitVideo get() = videoAspect < 1.02f
-
-    var sheet by mutableStateOf<PlayerSheet?>(null)
-
-    var downloadFor by mutableStateOf<VideoItem?>(null)
-
-    val comments = CommentsState(safeScope)
-
-    val liveChat = LiveChatState(safeScope)
-
-    var accountState by mutableStateOf<VideoAccountState?>(null)
-        private set
-    private var originalLike = LikeStatus.None
-    var inWatchLater by mutableStateOf(false)
-        private set
-
-    var audioOptions by mutableStateOf<List<AudioTrackOption>>(emptyList())
-        private set
-
-    var captionText by mutableStateOf<String?>(null)
-        private set
-
-    private val emptyLikeMap: Map<String, LikeStatus> = emptyMap()
-    private val emptyDeltaMap: Map<String, Long> = emptyMap()
-    private var likeOverrides by mutableStateOf(emptyLikeMap)
-    private var likeDeltas by mutableStateOf(emptyDeltaMap)
-    private var dislikeDeltas by mutableStateOf(emptyDeltaMap)
-
-    val currentLike: LikeStatus
-        get() = current?.id?.let { likeOverrides[it] } ?: accountState?.like ?: LikeStatus.None
-
-    var actionMessage by mutableStateOf<String?>(null)
-
-    private var loadJob: Job? = null
-
-    private var pendingStart: VideoItem? = null
-
-    private val known = HashMap<String, VideoItem>()
-
-    private var preloadedNextId: String? = null
-
-    var queue by mutableStateOf<List<VideoItem>>(emptyList())
-        private set
-
-    var musicQueue by mutableStateOf<List<VideoItem>>(emptyList())
-        private set
-
-    fun open(item: VideoItem, expand: Boolean = true) {
-        SessionWarmup.onPlaybackRequested()
-        if (item.localUri == null) StreamCache.prefetch(item.id)
-        isMusicMode = false
-        AudioOnly.set(false)
-        runCatching { applyVideoTrack() }
-        if (expand) expanded = true
-        if (current?.id == item.id && error == null) {
-            seekTo(0L)
-            controller?.play()
-            return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        known[item.id] = item
-        show(item, startPlayback = true)
-    }
-
-    fun openMusic(item: VideoItem, expand: Boolean = true) {
-        open(item, expand)
-    }
-
-    fun openMusicQueue(items: List<VideoItem>, index: Int, expand: Boolean = true) {
-        val item = items.getOrNull(index) ?: return
-        open(item, expand)
-        items.drop(index + 1).filter { it.id != item.id }.forEach { addToQueue(it) }
-    }
-
-    fun playNextMusic(item: VideoItem) {
-        playNext(item)
-    }
-
-    private var openedAt = 0L
-
-    private fun show(item: VideoItem, startPlayback: Boolean) {
-        endHoldSpeed()
-        loadJob?.cancel()
-        preloadedNextId = null
-        autoAdvancing = false
-        isMusicMode = false
-        AudioOnly.set(false)
-        recordPlayedId(item.id)
-        if (startPlayback) {
-            runCatching { controller?.pause() }
-            isPlaying = false
-            isBuffering = true
-            positionMs = 0L
-            bufferedMs = 0L
-            durationMs = 0L
-            Net.prewarmMediaConnection()
+        val shouldPlayWelcome = savedInstanceState == null && !ColdStartSplashState.hasPlayed
+        if (shouldPlayWelcome) {
+            ColdStartSplashState.hasPlayed = true
         }
-        openedAt = android.os.SystemClock.elapsedRealtime()
-        Log.i("YTXTubeTime", "open ${item.id}")
-        current = item
-        details = null
-        error = null
-        firstFrameRendered = false
-        videoAspect = 16f / 9f
-        aspectFromFrames = false
-        decodedHeight = null
-        playingFps = null
-        playingFormat = null
-        loading = true
-        sheet = null
-        comments.clearFor(item.id)
-        liveChat.stop()
-        accountState = null
-        inWatchLater = false
-        audioOptions = emptyList()
-        captionText = null
-        speedPanelOpen = false
-        videoZoom = 1f
-        portraitFullscreen = false
-        if (item.localUri != null) {
-            details = VideoDetails(
-                item = item,
-                description = "",
-                likes = 0,
-                dislikes = -1,
-                subscribers = 0,
-                related = emptyList(),
-                playable = true,
-                quality = null,
-                qualities = emptyList(),
-                aspect = null,
-            )
-            loading = false
-            if (startPlayback) startPlayback(item)
-            return
-        }
-        if (Account.signedIn) {
-            safeScope.launch {
-                runCatching { InnerTube.videoState(item.id) }
-                    .onSuccess { if (current?.id == item.id) { accountState = it; originalLike = it.like } }
-                    .onFailure { Log.w(TAG, "account state for ${item.id}", it) }
-            }
-        }
-        loadJob = safeScope.launch {
-            var lastErr: Throwable? = null
-            var loaded: VideoDetails? = null
-            for (attempt in 1..3) {
-                val res = runCatching { YouTube.details(item.id) }
-                val d = res.getOrNull()
-                if (d != null) {
-                    loaded = d
-                    break
-                }
-                lastErr = res.exceptionOrNull()
-                if (lastErr is kotlinx.coroutines.CancellationException) throw lastErr
-                if (attempt < 3) {
-                    StreamCache.invalidate(item.id)
-                    Net.prewarmMediaConnection()
-                    delay(250L * attempt)
-                }
-            }
-            if (current?.id != item.id) return@launch
-            if (loaded != null) {
-                val d = loaded
-                Log.i("YTXTubeTime", "details +${android.os.SystemClock.elapsedRealtime() - openedAt}ms")
-                details = d
-                refreshTracks()
-
-                if (!aspectFromFrames) d.aspect?.let { videoAspect = it }
-
-                comments.load(item.id)
-                known[item.id] = d.item
-                d.related.forEach { known[it.id] = it }
-                if (!d.playable) {
-                    isBuffering = false
-                    error = "No playable stream was found for this video."
-                } else if (startPlayback) {
-                    startPlayback(d.item)
-                }
-                maybePreloadNext()
-
-                safeScope.launch(Dispatchers.IO) {
-                    val dislikes = runCatching { fetchDislikeCount(item.id) }.getOrDefault(-1L)
-                    if (current?.id == item.id && dislikes >= 0) {
-                        withContext(Dispatchers.Main) {
-                            details = details?.copy(dislikes = dislikes)
-                        }
+        setContent {
+            YtxTubeTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    YtxTubeApp()
+                    if (shouldPlayWelcome) {
+                        SunilSonuLiquidGlassSplash()
                     }
                 }
-            } else {
-                isBuffering = false
-                Log.w(TAG, "details failed for ${item.id}", lastErr)
-                error = YouTube.friendlyError(lastErr ?: Exception("Network connection issue"))
-                comments.load(item.id)
             }
-            loading = false
         }
     }
 
-    private fun mediaItemFor(item: VideoItem): MediaItem {
-        val localUri = item.localUri
-        val metadata = MediaMetadata.Builder()
-            .setTitle(item.title)
-            .setArtist(item.channel)
-            .setArtworkUri(item.thumbnail?.toUri())
-            .apply {
-                if (localUri != null) {
-                    setExtras(android.os.Bundle().apply { putString("local_uri", localUri) })
-                }
+    override fun onResume() {
+        super.onResume()
+        RefreshRateSettings.applyToActivity(this)
+        enforceSmoothRefreshRate(this)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        shortsPlayerHolder?.pause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        shortsPlayerHolder?.pause()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!PipPref.enabled) return
+        val sp = shortsPlayerHolder
+        if (sp != null && sp.isPlaying) {
+            sp.pause()
+            return
+        }
+        val pip = pipController ?: return
+        if (!pip.supported) return
+        val p = playerHolder
+        if (p != null && p.isPlaying && !p.isMusicMode) {
+            pip.enter(p.videoAspect.takeIf { it > 0 } ?: (16f / 9f))
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intentHandler?.invoke(intent)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            SessionWarmup.onMemoryPressure()
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        SessionWarmup.onMemoryPressure()
+    }
+
+    private fun enableHdrOutput() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        runCatching {
+            @Suppress("DEPRECATION")
+            val disp = display ?: return
+            if (disp.hdrCapabilities?.supportedHdrTypes?.isNotEmpty() == true) {
+                window.colorMode = android.content.pm.ActivityInfo.COLOR_MODE_HDR
             }
-            .build()
-        return MediaItem.Builder()
-            .setMediaId(item.id)
-            .setMediaMetadata(metadata)
-            .apply {
-                if (localUri != null) {
-                    setRequestMetadata(
-                        MediaItem.RequestMetadata.Builder().setMediaUri(localUri.toUri()).build(),
+        }
+    }
+}
+
+enum class Tab(val defaultLabel: String, val icon: ImageVector, val selectedIcon: ImageVector) {
+    Home("Home", Icons.Outlined.Home, Icons.Rounded.Home),
+    Shorts("Shorts", Icons.Outlined.PlayCircle, Icons.Rounded.PlayCircle),
+    Library("Library", Icons.Outlined.VideoLibrary, Icons.Rounded.VideoLibrary),
+    Downloads("Saved", Icons.Outlined.Download, Icons.Rounded.Download);
+
+    val label: String
+        get() = when (this) {
+            Home -> I18n.t("tab_home", defaultLabel)
+            Shorts -> I18n.t("tab_shorts", defaultLabel)
+            Library -> I18n.t("tab_library", defaultLabel)
+            Downloads -> I18n.t("tab_downloads", defaultLabel)
+        }
+}
+
+private val NavHeight = 64.dp
+private val NavWidth = 368.dp
+private val NavLift = 10.dp
+private val MiniWidth = 368.dp
+private val MiniGap = 8.dp
+
+@Composable
+fun YtxTubeApp() {
+    val c = MaterialTheme.colorScheme
+    val player = rememberPlayerState()
+    val scope = rememberCoroutineScope()
+    val search = remember { SearchState(scope) }
+    val lib = remember { LibraryData(scope) }
+    var signingIn by remember { mutableStateOf(false) }
+    var openSettings by remember { mutableStateOf(false) }
+    var openPlaylist by remember { mutableStateOf<PlaylistRef?>(null) }
+    var openChannel by remember { mutableStateOf<String?>(null) }
+    var shortsEntry by remember { mutableStateOf<VideoItem?>(null) }
+    var openAllSubscriptions by remember { mutableStateOf(false) }
+    var openSearch by remember { mutableStateOf(false) }
+    var tab by rememberSaveable { mutableStateOf(Tab.Home) }
+    var isShortsCommentsOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(tab) { if (tab == Tab.Shorts && player.isPlaying) player.togglePlay() }
+    LaunchedEffect(openSearch) { if (openSearch) search.reset() }
+
+    var channelState by remember { mutableStateOf<ChannelState?>(null) }
+    val playlistFeed = remember(openPlaylist?.id) { openPlaylist?.let { lib.playlistFeed(it.id) } }
+    val updateState = remember { UpdateState(scope) }
+    val appFlipRotation = remember { Animatable(0f) }
+    val appContext = LocalContext.current
+
+    LaunchedEffect(Unit) {
+        LiquidMiniPlayerPref.init(appContext)
+        PipPref.init(appContext)
+        delay(600)
+        SessionWarmup.start(appContext)
+        delay(800)
+        updateState.check()
+    }
+    LaunchedEffect(updateState.message) {
+        updateState.message?.let { message ->
+            android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_SHORT).show()
+            updateState.message = null
+        }
+    }
+
+    val scrollToTop = remember { mutableStateMapOf<Tab, Int>() }
+    val reduced = rememberReducedMotion()
+    val morph = remember { PlayerMorph(scope) { expanded -> player.expanded = expanded } }
+    var miniOffsetX by remember { mutableFloatStateOf(0f) }
+    var miniOffsetY by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(player.current?.id) {
+        miniOffsetX = 0f
+        miniOffsetY = 0f
+    }
+
+    val pageBackdrop = rememberLayerBackdrop()
+    val playerBackdrop = rememberLayerBackdrop()
+
+    val rootView = LocalView.current
+    DisposableEffect(player.isPlaying) {
+        rootView.keepScreenOn = player.isPlaying
+        onDispose { rootView.keepScreenOn = false }
+    }
+
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    LaunchedEffect(player.expanded) {
+        if (player.expanded) {
+            focusManager.clearFocus(force = true)
+            keyboard?.hide()
+        }
+    }
+
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> player.setBackground(true)
+                androidx.lifecycle.Lifecycle.Event.ON_START -> player.setBackground(false)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    val stackBottom = navBottom.coerceAtLeast(8.dp) +
+        if (WindowInsets.tappableElement.asPaddingValues().calculateBottomPadding() > 0.dp) 10.dp else 0.dp
+
+    val navTop = stackBottom + NavLift + NavHeight
+    var optionsFor by remember { mutableStateOf<VideoItem?>(null) }
+    var downloadNotice by remember { mutableStateOf<String?>(null) }
+    var downloadingVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var downloadBannerDismissed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Downloads.busy) {
+        if (Downloads.busy) {
+            downloadBannerDismissed = false
+        }
+    }
+    LaunchedEffect(downloadNotice) {
+        if (downloadNotice != null && !Downloads.busy) {
+            delay(3500)
+            downloadNotice = null
+        }
+    }
+    val hasMini = player.current != null
+
+    val contentPadding = PaddingValues(
+        bottom = navTop + (if (hasMini) MiniHeight + MiniGap else 0.dp) + 16.dp,
+    )
+
+    val activity = LocalContext.current as Activity
+    val mainActivity = activity as? MainActivity
+    val orientation = rememberOrientationController(activity)
+    val playerOpen = player.current != null && player.expanded
+
+    LaunchedEffect(RefreshRateSettings.targetHz) {
+        RefreshRateSettings.applyToActivity(activity)
+        enforceSmoothRefreshRate(activity)
+    }
+
+    orientation.Bind(playerOpen && !AudioOnly.enabled && !player.isMusicMode)
+    val pip = remember(activity) { PipController(activity as ComponentActivity) }
+
+    SideEffect {
+        mainActivity?.playerHolder = player
+        mainActivity?.pipController = pip
+    }
+
+    val isVideoPlaying = player.isPlaying && !player.isMusicMode
+    val isShortsPlaying = (tab == Tab.Shorts || shortsEntry != null) && mainActivity?.shortsPlayerHolder?.isPlaying == true
+
+    LaunchedEffect(isVideoPlaying, isShortsPlaying, player.videoAspect, PipPref.enabled) {
+        if (!PipPref.enabled) {
+            pip.updateAutoPip(false)
+        } else if (isShortsPlaying) {
+            pip.updateAutoPip(true, 9f / 16f)
+        } else if (isVideoPlaying) {
+            pip.updateAutoPip(true, player.videoAspect.takeIf { it > 0 } ?: (16f / 9f))
+        } else {
+            pip.updateAutoPip(false)
+        }
+    }
+
+    fun handleIntent(inIntent: Intent?) {
+        val target = parseIncomingIntent(inIntent) ?: return
+        if (target.isShort) {
+            shortsEntry = VideoItem(
+                id = target.videoId,
+                title = "",
+                channel = "",
+                channelUrl = null,
+                thumbnail = "https://i.ytimg.com/vi/${target.videoId}/hqdefault.jpg",
+                avatar = null,
+                durationSec = 0L,
+                views = 0L,
+                uploaded = null,
+            )
+        } else {
+            player.open(
+                VideoItem(
+                    id = target.videoId,
+                    title = "",
+                    channel = "",
+                    channelUrl = null,
+                    thumbnail = "https://i.ytimg.com/vi/${target.videoId}/hqdefault.jpg",
+                    avatar = null,
+                    durationSec = 0L,
+                    views = 0L,
+                    uploaded = null,
+                )
+            )
+            player.expanded = true
+        }
+    }
+
+    DisposableEffect(mainActivity) {
+        mainActivity?.intentHandler = { handleIntent(it) }
+        handleIntent(mainActivity?.intent)
+        onDispose { mainActivity?.intentHandler = null }
+    }
+
+    pip.Bind(onClosed = { player.controller?.pause() })
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val isTabletOrTv = TvMode.isTv || LocalConfiguration.current.smallestScreenWidthDp >= 600
+
+    val fullscreenBeforePip = remember { mutableStateOf(false) }
+    val showFullscreen = if (pip.active) fullscreenBeforePip.value
+        else if (isTabletOrTv) (playerOpen && (player.fullscreen || player.portraitFullscreen) && !player.isMusicMode)
+        else (playerOpen && (landscape || player.fullscreen || player.portraitFullscreen) && !player.isMusicMode)
+    SideEffect { if (!pip.active) fullscreenBeforePip.value = showFullscreen }
+    LaunchedEffect(showFullscreen) { player.fullscreen = showFullscreen }
+    SystemBarsHidden(showFullscreen)
+
+    fun exitFullscreen() {
+        player.portraitFullscreen = false
+        player.fullscreen = false
+        player.expanded = true
+        orientation.exitFullscreen()
+    }
+
+    fun toggleFullscreen() {
+        when {
+            showFullscreen -> exitFullscreen()
+            player.portraitVideo -> player.portraitFullscreen = true
+            isTabletOrTv -> player.fullscreen = true
+            else -> orientation.enterFullscreen()
+        }
+    }
+
+    BackHandler(enabled = showFullscreen) { exitFullscreen() }
+    BackHandler(enabled = !showFullscreen && player.expanded) { player.expanded = false }
+    BackHandler(enabled = !player.expanded && openSettings) { openSettings = false }
+    BackHandler(enabled = !player.expanded && openAllSubscriptions && openChannel == null) { openAllSubscriptions = false }
+    BackHandler(enabled = !player.expanded && tab != Tab.Home && openPlaylist == null && openChannel == null && !openAllSubscriptions) {
+        if (tab == Tab.Shorts && isShortsPlaying && PipPref.enabled && pip.supported) {
+            val entered = pip.enter(9f / 16f)
+            if (!entered) tab = Tab.Home
+        } else {
+            tab = Tab.Home
+        }
+    }
+    BackHandler(enabled = !player.expanded && openSearch) { openSearch = false }
+    BackHandler(enabled = !player.expanded && openPlaylist != null) { openPlaylist = null }
+    BackHandler(enabled = signingIn) { signingIn = false }
+    BackHandler(enabled = !player.expanded && openChannel != null) { openChannel = null }
+
+    BackHandler(enabled = shortsEntry != null) {
+        mainActivity?.shortsPlayerHolder?.pause()
+        shortsEntry = null
+    }
+    BackHandler(enabled = updateState.visible) { updateState.dismiss() }
+
+    val canHandleRootBack = !player.expanded && !openSettings && !openAllSubscriptions &&
+        tab == Tab.Home && openPlaylist == null && openChannel == null &&
+        !openSearch && !signingIn && !showFullscreen && shortsEntry == null && !updateState.visible
+    BackHandler(enabled = canHandleRootBack) {
+        if (isVideoPlaying && PipPref.enabled && pip.supported) {
+            val entered = pip.enter(player.videoAspect.takeIf { it > 0 } ?: (16f / 9f))
+            if (!entered) {
+                pip.updateAutoPip(false)
+                activity.moveTaskToBack(true)
+            }
+        } else {
+            mainActivity?.shortsPlayerHolder?.pause()
+            pip.updateAutoPip(false)
+            activity.moveTaskToBack(true)
+        }
+    }
+
+    val density = LocalDensity.current
+
+    LaunchedEffect(player.expanded, player.current?.id) {
+        if (player.current == null) morph.progress.snapTo(0f) else morph.animateTo(player.expanded, reduced)
+    }
+    val showPlayer by remember {
+        derivedStateOf { player.current != null && (player.expanded || morph.dragging || morph.progress.isRunning || morph.progress.value > 0f) }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(c.surface)) {
+        val stageAspect = player.stageAspect
+        val stageTopPx = with(density) {
+            WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx()
+        }
+        val isLiquidMini = player.isMusicMode || LiquidMiniPlayerPref.enabled
+        val geometry = remember(constraints.maxWidth, constraints.maxHeight, stackBottom, density, stageAspect, stageTopPx, miniOffsetX, miniOffsetY, isLiquidMini) {
+            with(density) {
+                val w = constraints.maxWidth.toFloat()
+                val h = constraints.maxHeight.toFloat()
+                val miniBottom = h - (navTop + MiniGap).toPx()
+                val side = StageSideGap.toPx()
+                val stageTop = stageTopPx
+                val stage = Rect(side, stageTop, w - side, stageTop + (w - 2 * side) / stageAspect)
+
+                if (isLiquidMini) {
+                    val miniW = minOf(w - 32.dp.toPx(), MiniWidth.toPx())
+                    val miniLeft = (w - miniW) / 2f
+                    val miniCard = Rect(miniLeft, miniBottom - MiniHeight.toPx(), miniLeft + miniW, miniBottom)
+                    val thumb = Rect(
+                        Offset(miniCard.left + MiniThumbStart.toPx(), miniCard.top + (MiniHeight - MiniThumbHeight).toPx() / 2f),
+                        Size(MiniThumbWidth.toPx(), MiniThumbHeight.toPx()),
+                    )
+                    MorphGeometry(
+                        screen = Size(w, h),
+                        miniCard = miniCard,
+                        miniThumb = thumb,
+                        stage = stage,
+                        miniRadius = MiniRadius.toPx(),
+                        thumbRadius = MiniThumbRadius.toPx(),
+                        stageRadius = StageRadius.toPx(),
+                    )
+                } else {
+                    val cardWidth = 200.dp.toPx().coerceAtMost(w - 32.dp.toPx())
+                    val cardHeight = cardWidth * 9f / 16f
+                    val cardRight = w - 16.dp.toPx()
+                    val baseCard = Rect(cardRight - cardWidth, miniBottom - cardHeight, cardRight, miniBottom)
+                    val miniCard = baseCard.translate(miniOffsetX, miniOffsetY)
+                    MorphGeometry(
+                        screen = Size(w, h),
+                        miniCard = miniCard,
+                        miniThumb = miniCard,
+                        stage = stage,
+                        miniRadius = 12.dp.toPx(),
+                        thumbRadius = 12.dp.toPx(),
+                        stageRadius = StageRadius.toPx(),
                     )
                 }
             }
-            .build()
-    }
-
-    private fun startPlayback(item: VideoItem) {
-        val player = controller ?: run { pendingStart = item; return }
-        runCatching {
-            replaceCurrent(player, item, positionMs = 0L)
-            player.seekTo(0L)
-            player.play()
-            if (selectedSubtitleLanguage != null) setSubtitleLanguage(selectedSubtitleLanguage)
-            refreshTracks()
-        }.onFailure {
-            Log.w(TAG, "startPlayback error for ${item.id}", it)
-            error = "Couldn't start playback."
-            isBuffering = false
         }
-    }
+        SideEffect { morph.geometry = geometry }
 
-    private fun replaceCurrent(player: MediaController, item: VideoItem, positionMs: Long) {
-        swapping = true
-        try {
-            player.setMediaItem(mediaItemFor(item), positionMs)
-            player.prepare()
-        } finally {
-            swapping = false
+        val sharedSurface = remember(player) {
+            androidx.compose.runtime.movableContentOf { m: Modifier -> VideoSurface(player.controller, m) }
         }
-    }
-
-    fun playNext(item: VideoItem) {
-        val player = controller ?: return
-        known[item.id] = item
-        if (current == null || player.mediaItemCount == 0) { open(item, expand = false); return }
-        player.addMediaItem(player.currentMediaItemIndex + 1, mediaItemFor(item))
-        actionMessage = "Playing next"
-        continueIfEnded(player)
-        maybePreloadNext()
-    }
-
-    private fun continueIfEnded(player: MediaController) {
-        if (player.playbackState == Player.STATE_ENDED && player.currentMediaItemIndex + 1 < player.mediaItemCount) {
-            player.seekTo(player.currentMediaItemIndex + 1, 0L)
-            player.play()
-        }
-    }
-
-    fun addToQueue(item: VideoItem) {
-        val player = controller ?: return
-        known[item.id] = item
-        if (current == null || player.mediaItemCount == 0) { open(item, expand = false); return }
-        player.addMediaItem(mediaItemFor(item))
-        actionMessage = "Added to queue"
-        continueIfEnded(player)
-        maybePreloadNext()
-    }
-
-    fun playFromQueue(index: Int) {
-        val player = controller ?: return
-        player.seekTo(player.currentMediaItemIndex + 1 + index, 0L)
-        player.play()
-    }
-
-    fun removeFromQueue(index: Int) {
-        val player = controller ?: return
-        player.removeMediaItem(player.currentMediaItemIndex + 1 + index)
-    }
-
-    fun clearQueue() {
-        val player = controller ?: return
-        val from = player.currentMediaItemIndex + 1
-        if (from < player.mediaItemCount) player.removeMediaItems(from, player.mediaItemCount)
-    }
-
-    private fun rebuildQueue() {
-        val player = controller ?: return
-        val from = player.currentMediaItemIndex + 1
-        queue = (from until player.mediaItemCount).map { i -> itemFor(player.getMediaItemAt(i)) }
-        maybePreloadNext()
-    }
-
-    private fun itemFor(media: MediaItem): VideoItem = known[media.mediaId] ?: VideoItem(
-        id = media.mediaId,
-        title = media.mediaMetadata.title?.toString().orEmpty(),
-        channel = media.mediaMetadata.artist?.toString().orEmpty(),
-        channelUrl = null,
-        thumbnail = media.mediaMetadata.artworkUri?.toString(),
-        avatar = null,
-        durationSec = 0,
-        views = -1,
-        uploaded = null,
-    ).also { known[media.mediaId] = it }
-
-    private fun nextCandidate(): VideoItem? {
-        val curr = current ?: return null
-        val currId = curr.id
-        if (queue.isNotEmpty()) return queue.firstOrNull { it.id != currId }
-        if (!autoPlayEnabled) return null
-        val relList = details?.related.orEmpty()
-            .filter { it.id != currId && !it.isLive && it.id !in recentPlayedIds }
-            .ifEmpty { details?.related.orEmpty().filter { it.id != currId && !it.isLive } }
-        return relList.firstOrNull { it.channel.equals(curr.channel, ignoreCase = true) } ?: relList.firstOrNull()
-    }
-
-    private fun maybePreloadNext() {
-        val aheadMs = (bufferedMs - positionMs).coerceAtLeast(0L)
-        if (!isPlaying || isBuffering || aheadMs < 10_000L) return
-        val candidate = nextCandidate() ?: return
-        if (candidate.localUri != null || candidate.id == preloadedNextId) return
-        preloadedNextId = candidate.id
-        StreamCache.prefetch(candidate.id)
-    }
-
-    private fun autoPlayNext() {
-        if (autoAdvancing) return
-        val curr = current ?: return
-        val currId = curr.id
-
-        val relList = details?.related.orEmpty()
-            .filter { it.id != currId && !it.isLive && it.id !in recentPlayedIds }
-            .ifEmpty { details?.related.orEmpty().filter { it.id != currId && !it.isLive } }
-
-        val immediateNext = relList.firstOrNull { it.channel.equals(curr.channel, ignoreCase = true) }
-            ?: relList.firstOrNull()
-
-        if (immediateNext != null) {
-            actionMessage = "Up next: ${immediateNext.title}"
-            open(immediateNext, expand = expanded)
-            return
-        }
-
-        autoAdvancing = true
-        isBuffering = true
-        safeScope.launch {
-            try {
-                val fromDetails = withContext(Dispatchers.IO) {
-                    runCatching { YouTube.details(currId).related }.getOrDefault(emptyList())
-                }.filter { it.id != currId && !it.isLive && it.id !in recentPlayedIds }
-
-                var resolvedNext = fromDetails.firstOrNull { it.channel.equals(curr.channel, ignoreCase = true) }
-                    ?: fromDetails.firstOrNull()
-
-                if (resolvedNext == null) {
-                    val cleanTitle = curr.title
-                        .replace(Regex("\\(.*?\\)|\\[.*?\\]"), "")
-                        .trim()
-                        .take(45)
-                    val query = listOf(cleanTitle, curr.channel)
-                        .filter { it.isNotBlank() }
-                        .joinToString(" ")
-                        .ifBlank { "trending videos india" }
-
-                    val searchHits = withContext(Dispatchers.IO) {
-                        runCatching { YouTube.searchPage(query, null).videos }.getOrDefault(emptyList())
-                    }.filter { it.id != currId && !it.isLive }
-
-                    resolvedNext = searchHits.firstOrNull { it.id !in recentPlayedIds }
-                        ?: searchHits.firstOrNull()
-                }
-
-                if (resolvedNext != null && current?.id == currId) {
-                    actionMessage = "Up next: ${resolvedNext.title}"
-                    open(resolvedNext, expand = expanded)
-                } else {
-                    isBuffering = false
-                }
-            } finally {
-                autoAdvancing = false
-            }
-        }
-    }
-
-    private var swapping = false
-
-    private fun onPlayerMovedTo(media: MediaItem) {
-        val player = controller ?: return
-        if (swapping || media.mediaId.isBlank()) return
-
-        if (player.currentMediaItemIndex > 0) player.removeMediaItems(0, player.currentMediaItemIndex)
-        if (media.mediaId != current?.id) show(itemFor(media), startPlayback = false)
-    }
-
-    val segments: List<SponsorBlock.Segment>
-        get() = current?.id?.let { SponsorBlock.forUi[it] }.orEmpty()
-
-    val askSegment: SponsorBlock.Segment?
-        get() = if (!SponsorBlock.enabled) null else segments.firstOrNull {
-            it.action == SponsorBlock.Action.Button && positionMs in it.startMs until it.endMs - 500
-        }
-
-    fun skipSegment(segment: SponsorBlock.Segment) = seekTo(segment.endMs)
-
-    fun undoSkip(skip: SponsorBlock.Skip) {
-        if (skip.videoId == current?.id) seekTo(skip.segment.startMs)
-        SponsorBlock.lastSkip = null
-    }
-
-    fun refreshAccountState() {
-        val item = current ?: return
-        accountState = null
-        inWatchLater = false
-        if (!Account.signedIn) return
-        safeScope.launch {
-            runCatching { InnerTube.videoState(item.id) }
-                .onSuccess { if (current?.id == item.id) { accountState = it; originalLike = it.like } }
-                .onFailure { Log.w(TAG, "account state for ${item.id}", it) }
-        }
-    }
-
-    val displayLikes: Long
-        get() {
-            val base = details?.likes ?: return -1
-            val delta = current?.id?.let { likeDeltas[it] } ?: 0L
-            return (base + delta).coerceAtLeast(0)
-        }
-
-    val displayDislikes: Long
-        get() {
-            val base = details?.dislikes ?: return -1
-            if (base < 0) return -1
-            val delta = current?.id?.let { dislikeDeltas[it] } ?: 0L
-            return (base + delta).coerceAtLeast(0)
-        }
-
-    private fun likeWeight(status: LikeStatus): Long = when (status) {
-        LikeStatus.Like -> 1L
-        LikeStatus.Dislike -> -1L
-        LikeStatus.None -> 0L
-    }
-
-    private fun dislikeWeight(status: LikeStatus): Long = if (status == LikeStatus.Dislike) 1L else 0L
-
-    fun setLike(target: LikeStatus) {
-        val id = current?.id ?: return
-        val before = currentLike
-        val next = if (before == target) LikeStatus.None else target
-        val wDiff: Long = likeWeight(next) - likeWeight(before)
-        val dDiff: Long = dislikeWeight(next) - dislikeWeight(before)
-        likeOverrides = likeOverrides + (id to next)
-        likeDeltas = likeDeltas + (id to ((likeDeltas[id] ?: 0L) + wDiff))
-        dislikeDeltas = dislikeDeltas + (id to ((dislikeDeltas[id] ?: 0L) + dDiff))
-        actionMessage = when (next) {
-            LikeStatus.Like -> "Liked"
-            LikeStatus.Dislike -> "Not for me"
-            LikeStatus.None -> "Rating removed"
-        }
-
-        if (!Account.signedIn) return
-        val previousAccount = accountState
-        accountState = previousAccount?.copy(like = next)
-        safeScope.launch {
-            runCatching { InnerTube.setLike(id, next) }
-                .onFailure {
-                    if (current?.id == id) {
-                        likeOverrides = likeOverrides + (id to before)
-                        likeDeltas = likeDeltas + (id to ((likeDeltas[id] ?: 0L) - wDiff))
-                        dislikeDeltas = dislikeDeltas + (id to ((dislikeDeltas[id] ?: 0L) - dDiff))
-                        accountState = previousAccount
-                        actionMessage = "Couldn't update your like."
+        CompositionLocalProvider(
+            LocalVideoSurface provides if (pip.active) NoVideoSurface else sharedSurface,
+            LocalPictureInPicture provides pip,
+            LocalGlassBackdrop provides pageBackdrop,
+            LocalVideoMenu provides { optionsFor = it },
+            LocalChannelOpener provides { url ->
+                player.expanded = false
+                if (channelState?.url != url) channelState = ChannelState(url, scope)
+                openChannel = url
+            },
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(pageBackdrop)
+                    .background(c.surface)
+                    .then(
+                        if (appFlipRotation.value != 0f) {
+                            Modifier.graphicsLayer {
+                                rotationY = appFlipRotation.value
+                                cameraDistance = 16f
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                AnimatedContent(
+                    targetState = tab,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .widthIn(max = if (TvMode.isTv) 1280.dp else Dp.Unspecified)
+                        .fillMaxHeight(),
+                    transitionSpec = {
+                        if (reduced) fadeIn(snap()) togetherWith fadeOut(snap())
+                        else (fadeIn(tween(170, easing = FastOutSlowInEasing)) +
+                            slideInVertically(tween(190, easing = FastOutSlowInEasing)) { (it / 45).coerceIn(6, 16) }) togetherWith
+                            fadeOut(tween(120))
+                    },
+                    label = "tabs",
+                ) { t ->
+                    when (t) {
+                        Tab.Home -> HomeScreen(
+                            lib, contentPadding, onOpen = player::open, onSearch = { openSearch = true },
+                            onSignIn = { signingIn = true }, onAccount = { openSettings = true },
+                            scrollToTop = scrollToTop[Tab.Home] ?: 0,
+                        )
+                        Tab.Shorts -> ShortsScreen(
+                            onBack = { tab = Tab.Home },
+                            onSignIn = { signingIn = true },
+                            onSearch = { openSearch = true },
+                            bottomInset = navTop + 12.dp,
+                            active = openChannel == null && !openSearch && !openSettings,
+                            onOpenChannel = { url ->
+                                player.expanded = false
+                                if (channelState?.url != url) channelState = ChannelState(url, scope)
+                                openChannel = url
+                            },
+                            onCommentsOpenChange = { isShortsCommentsOpen = it },
+                        )
+                        Tab.Library -> LibraryScreen(
+                            lib, contentPadding, onOpen = player::open, onOpenPlaylist = { ref -> if (ref.id == "DL") tab = Tab.Downloads else openPlaylist = ref },
+                            onOpenChannel = { url ->
+                                player.expanded = false
+                                if (channelState?.url != url) channelState = ChannelState(url, scope)
+                                openChannel = url
+                            },
+                            onOpenAllSubscriptions = { openAllSubscriptions = true },
+                            onSearch = { openSearch = true },
+                            onSignIn = { signingIn = true }, onAccount = { openSettings = true },
+                            scrollToTop = scrollToTop[Tab.Library] ?: 0,
+                        )
+                        Tab.Downloads -> DownloadsScreen(
+                            contentPadding,
+                            onOpen = player::open,
+                            onOpenMusic = player::openMusic,
+                            onBrowse = { tab = Tab.Home },
+                            onBrowseMusic = { tab = Tab.Home },
+                            onSearch = { openSearch = true },
+                            onAccount = { openSettings = true },
+                            scrollToTop = scrollToTop[Tab.Downloads] ?: 0,
+                        )
                     }
                 }
-        }
-    }
 
-    fun toggleLike() = setLike(LikeStatus.Like)
-
-    fun toggleDislike() = setLike(LikeStatus.Dislike)
-
-    fun toggleSubscribe() {
-        val before = accountState ?: return
-        val channelId = before.channelId
-            ?: details?.item?.channelUrl?.substringAfter("/channel/", "")?.takeIf { it.startsWith("UC") }
-            ?: return
-        val subscribe = before.subscribed != true
-        accountState = before.copy(subscribed = subscribe, channelId = channelId)
-        safeScope.launch {
-            runCatching { InnerTube.setSubscribed(channelId, subscribe) }
-                .onFailure { accountState = before; actionMessage = "Couldn't update your subscription." }
-        }
-    }
-
-    fun toggleWatchLater() {
-        val id = current?.id ?: return
-        val add = !inWatchLater
-        inWatchLater = add
-        safeScope.launch {
-            runCatching { InnerTube.setInWatchLater(id, add) }
-                .onSuccess { actionMessage = if (add) "Saved to Watch later" else "Removed from Watch later" }
-                .onFailure { inWatchLater = !add; actionMessage = "Couldn't update Watch later."; Log.w(TAG, "watch later $id", it) }
-        }
-    }
-
-    fun saveToWatchLater(video: VideoItem) {
-        safeScope.launch {
-            runCatching { InnerTube.setInWatchLater(video.id, true) }
-                .onSuccess {
-                    if (current?.id == video.id) inWatchLater = true
-                    actionMessage = "Saved to Watch later"
+                AnimatedVisibility(
+                    visible = openSearch,
+                    enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(110)),
+                    exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(150)),
+                ) {
+                    SearchScreen(
+                        search,
+                        contentPadding,
+                        onBack = { openSearch = false },
+                        onOpen = player::open,
+                    )
                 }
-                .onFailure { actionMessage = "Couldn't save to Watch later."; Log.w(TAG, "watch later ${video.id}", it) }
-        }
-    }
 
-    fun setQuality(height: Int?, preferHdr: Boolean = QualityPreference.hdr) {
-        QualityPreference.set(height, preferHdr)
-        val player = controller ?: return
-        val item = details?.item ?: current ?: return
-
-        if (item.isLive) {
-            details = details?.copy(quality = height?.let { "${it}p" } ?: "Live")
-            return
-        }
-
-        val position = player.currentPosition
-        val playWhenReady = player.playWhenReady
-        replaceCurrent(player, item, position)
-        player.playWhenReady = playWhenReady
-        val info = StreamCache.get(item.id) ?: return
-        val picked = StreamSelection.pick(info)
-        val pickedFps = picked.playedFps?.takeIf { it > 30 }
-        playingFps = pickedFps
-        val fpsTag = pickedFps?.toString().orEmpty()
-        details = details?.copy(
-            quality = picked.playedHeight?.let { "${it}p${fpsTag}${if (picked.hdr) " HDR" else ""}" },
-        )
-    }
-
-    fun refreshTracks() {
-        val id = current?.id ?: return
-        val cached = StreamCache.get(id)
-        if (cached != null) {
-            syncAudioPreference(cached)
-            audioOptions = StreamSelection.audioOptions(cached)
-            if (selectedSubtitleLanguage != null) setSubtitleLanguage(selectedSubtitleLanguage)
-            return
-        }
-        safeScope.launch {
-            val info = withContext(Dispatchers.IO) {
-                runCatching { StreamCache.getOrLoad(id) }.getOrNull()
-            } ?: return@launch
-            if (current?.id != id) return@launch
-            syncAudioPreference(info)
-            audioOptions = StreamSelection.audioOptions(info)
-            if (selectedSubtitleLanguage != null) setSubtitleLanguage(selectedSubtitleLanguage)
-        }
-    }
-
-    private fun syncAudioPreference(info: org.schabi.newpipe.extractor.stream.StreamInfo) {
-        val wanted = AudioTrackPreference.key ?: return
-        val offered = StreamSelection.audioTracks(info)
-        if (offered.none { it.key == wanted || wanted.startsWith(it.key) }) AudioTrackPreference.reset()
-    }
-
-    fun setAudioTrack(option: AudioTrackOption?) {
-        AudioTrackPreference.set(if (option == null || option.isOriginal) null else option.key, option?.label ?: "Original")
-        val player = controller ?: return
-        val item = details?.item ?: current ?: return
-        val position = player.currentPosition
-        val playWhenReady = player.playWhenReady
-        replaceCurrent(player, item, position)
-        player.playWhenReady = playWhenReady
-        actionMessage = "Audio: ${option?.label ?: "Original"}"
-    }
-
-    var selectedSubtitleLanguage by mutableStateOf<String?>(null)
-        private set
-
-    private var activeCues by mutableStateOf<List<ParsedCue>>(emptyList())
-    private var subtitleFetchJob: Job? = null
-
-    fun setSubtitleLanguage(code: String?, trackUrl: String? = null) {
-        selectedSubtitleLanguage = code
-        subtitleFetchJob?.cancel()
-        val p = controller
-        try {
-            if (code == null) {
-                p?.trackSelectionParameters = p?.trackSelectionParameters
-                    ?.buildUpon()
-                    ?.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                    ?.build() ?: return
-                activeCues = emptyList()
-                captionText = null
-                actionMessage = "Captions off"
-                return
-            } else {
-                p?.trackSelectionParameters = p?.trackSelectionParameters
-                    ?.buildUpon()
-                    ?.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                    ?.setPreferredTextLanguage(code)
-                    ?.build() ?: return
-                actionMessage = "Captions on"
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error setting subtitle language", e)
-        }
-
-        val videoId = current?.id ?: return
-        val url = trackUrl ?: run {
-            val info = StreamCache.get(videoId)
-            info?.subtitles?.firstOrNull { it.languageTag == code }?.content
-                ?: CaptionTracks.get(videoId)?.firstOrNull { it.languageTag == code }?.url
-        }
-
-        if (url != null) {
-            subtitleFetchJob = safeScope.launch(Dispatchers.IO) {
-                val cues = SubtitleParser.fetchAndParse(url)
-                withContext(Dispatchers.Main) {
-                    activeCues = cues
-                    val pos = controller?.currentPosition ?: 0L
-                    captionText = cues.firstOrNull { pos in it.startMs..it.endMs }?.text
+                AnimatedVisibility(
+                    visible = openPlaylist != null,
+                    enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(110)),
+                    exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(150)),
+                ) {
+                    val pl = openPlaylist
+                    val feed = playlistFeed
+                    if (pl != null && feed != null) {
+                        PlaylistScreen(
+                            pl, feed, contentPadding,
+                            onBack = { openPlaylist = null },
+                            onOpen = { video ->
+                                if (pl.id == "MDL") player.openMusic(video)
+                                else player.open(video)
+                            },
+                            channelAvatarSeed = lib.channels.associate { it.id to it.avatar },
+                        )
+                    }
                 }
+
+                AnimatedVisibility(
+                    visible = openAllSubscriptions,
+                    enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(110)),
+                    exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(150)),
+                ) {
+                    AllSubscriptionsScreen(
+                        channels = lib.channels,
+                        contentPadding = contentPadding,
+                        onBack = { openAllSubscriptions = false },
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = openChannel != null,
+                    enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(110)),
+                    exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(150)),
+                ) {
+                    channelState?.let { ch ->
+                        ChannelScreen(
+                            ch,
+                            contentPadding,
+                            onBack = { openChannel = null },
+                            onOpen = player::open,
+                            onOpenShort = { video ->
+                                player.expanded = false
+                                shortsEntry = video
+                            },
+                            onMessage = { player.actionMessage = it },
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = openSettings,
+                    enter = if (reduced) fadeIn(snap()) else slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(110)),
+                    exit = if (reduced) fadeOut(snap()) else slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(150)),
+                ) {
+                    SettingsScreen(
+                        onBack = { openSettings = false },
+                        onSignIn = { signingIn = true },
+                        onSignedOut = { lib.reset(); lib.home.refresh(); player.refreshAccountState() },
+                        onAccountSwitched = {
+                            scope.launch {
+                                appFlipRotation.animateTo(90f, tween(200, easing = androidx.compose.animation.core.FastOutLinearInEasing))
+                                lib.reset()
+                                lib.home.refresh()
+                                player.refreshAccountState()
+                                appFlipRotation.snapTo(-90f)
+                                appFlipRotation.animateTo(0f, tween(240, easing = androidx.compose.animation.core.LinearOutSlowInEasing))
+                            }
+                        },
+                        contentPadding = PaddingValues(bottom = navBottom),
+                        onCheckUpdate = { updateState.check(manual = true) },
+                    )
+                }
+
+                BottomGestureGuard(Modifier.align(Alignment.BottomCenter))
             }
-        }
-    }
 
-    fun setCaptions(on: Boolean) {
-        if (!on) {
-            setSubtitleLanguage(null)
-        } else {
-            val videoId = current?.id
-            val info = videoId?.let { StreamCache.get(it) }
-            val firstCode = info?.subtitles?.firstOrNull { it.isUrl && it.content.isNotBlank() }?.languageTag
-                ?: CaptionTracks.get(videoId.orEmpty())?.firstOrNull()?.languageTag
-                ?: "en"
-            setSubtitleLanguage(firstCode)
-        }
-    }
+            if (hasMini && !openSettings && tab != Tab.Shorts && shortsEntry == null) {
+                val dismiss = remember { Animatable(0f) }
+                LaunchedEffect(player.current?.id) { dismiss.snapTo(0f) }
+                val dismissDistance = with(density) { 56.dp.toPx() }
 
-    fun retry() = current?.let { item -> StreamCache.invalidate(item.id); current = null; open(item) }
-
-    fun togglePlay() {
-        val player = controller ?: return
-        if (player.isPlaying) player.pause() else {
-            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
-            if (player.playbackState == Player.STATE_IDLE) player.prepare()
-            player.play()
-        }
-    }
-
-    fun seekBy(deltaMs: Long): Long {
-        val player = controller ?: return 0L
-        val from = player.currentPosition
-        seekTo(from + deltaMs)
-        return positionMs - from
-    }
-
-    fun seekTo(ms: Long) {
-        val player = controller ?: return
-        val max = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
-        val target = ms.coerceIn(0L, max)
-        positionMs = target
-        player.seekTo(target)
-    }
-
-    fun beginScrubDragging() {
-        if (scrubDragging) return
-        val player = controller
-        resumePlayAfterScrub = player?.isPlaying == true
-        if (resumePlayAfterScrub) player?.pause()
-        scrubDragging = true
-    }
-
-    fun endScrubDragging(seekMs: Long? = null) {
-        if (!scrubDragging) return
-        val player = controller
-        val resume = resumePlayAfterScrub
-        resumePlayAfterScrub = false
-        scrubDragging = false
-        scrubPreviewMs = null
-        if (seekMs != null) seekTo(seekMs)
-        if (resume) player?.play()
-    }
-
-    fun beginHoldSpeed(): Boolean {
-        val player = controller ?: return false
-        if (scrubDragging || speedBeforeHold != null) return false
-        if (!player.isPlaying) return false
-        speedBeforeHold = player.playbackParameters.speed
-        holdSpeedActive = true
-        previewSpeed(2f)
-        return true
-    }
-
-    fun endHoldSpeed() {
-        val restore = speedBeforeHold ?: return
-        speedBeforeHold = null
-        holdSpeedActive = false
-        previewSpeed(restore)
-    }
-
-    fun previewSpeed(value: Float) {
-        val player = controller ?: return
-        val s = PlaybackSpeed.snap(value)
-        if (player.playbackParameters.speed != s) player.setPlaybackSpeed(s)
-        speed = s
-    }
-
-    fun commitSpeed(value: Float) {
-        previewSpeed(value)
-        val s = PlaybackSpeed.snap(value)
-        if (!PlaybackSpeed.remember) return
-        if (PlaybackSpeed.isNormal(s) && !PlaybackSpeed.isNormal(PlaybackSpeed.saved)) PlaybackSpeed.setRemember(false, 1f)
-        else PlaybackSpeed.save(s)
-    }
-
-    fun toggleRememberSpeed() = PlaybackSpeed.setRemember(!PlaybackSpeed.remember, speed)
-
-    fun setAudioOnly(on: Boolean) {
-        AudioOnly.set(on)
-        applyVideoTrack()
-    }
-
-    fun setBackground(background: Boolean) {
-        if (wantBackground == background) return
-        wantBackground = background
-        applyVideoTrack()
-    }
-
-    private var wantBackground = false
-
-    private fun applyVideoTrack() {
-        runCatching {
-            val off = AudioOnly.enabled || wantBackground
-            val player = controller ?: return
-            if (player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO) == off) return
-            Log.i(TAG, if (off) "video off (${if (AudioOnly.enabled) "audio only" else "background"})" else "video on")
-            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, off)
-                .build()
-        }
-    }
-
-    fun close() {
-        loadJob?.cancel()
-        preloadedNextId = null
-        autoAdvancing = false
-        runCatching { controller?.run { stop(); clearMediaItems() } }
-        queue = emptyList()
-        musicQueue = emptyList()
-        expanded = false
-        fullscreen = false
-        portraitFullscreen = false
-        sheet = null
-        current = null
-        details = null
-        error = null
-        loading = false
-    }
-
-    internal fun onConnected() {
-        syncFromPlayer()
-        applyVideoTrack()
-        controller?.videoSize?.let(::takeVideoSize)
-        pendingStart?.let { pendingStart = null; startPlayback(it); return }
-        val player = controller ?: return
-        rebuildQueue()
-        val playing = player.currentMediaItem ?: return
-        if (current != null || playing.mediaId.isBlank()) return
-        val meta = playing.mediaMetadata
-        val item = VideoItem(
-            id = playing.mediaId,
-            title = meta.title?.toString().orEmpty(),
-            channel = meta.artist?.toString().orEmpty(),
-            channelUrl = null,
-            thumbnail = meta.artworkUri?.toString(),
-            avatar = null,
-            durationSec = player.duration.takeIf { it > 0 }?.div(1000) ?: 0L,
-            views = -1,
-            uploaded = null,
-        )
-        current = item
-        loadJob = safeScope.launch {
-            runCatching { YouTube.details(item.id) }.onSuccess { details = it; current = it.item; refreshTracks(); maybePreloadNext() }
-        }
-    }
-
-    internal fun syncFromPlayer() {
-        val player = controller ?: return
-        isPlaying = player.isPlaying
-
-        isBuffering = player.playbackState == Player.STATE_BUFFERING ||
-            StreamRecovery.recovering == current?.id ||
-            autoAdvancing
-        positionMs = player.currentPosition.coerceAtLeast(0L)
-        bufferedMs = player.bufferedPosition.coerceAtLeast(0L)
-        durationMs = player.duration.takeIf { it > 0 } ?: ((current?.durationSec ?: 0L) * 1000L)
-        speed = player.playbackParameters.speed
-        loopEnabled = player.repeatMode == Player.REPEAT_MODE_ONE
-        maybePreloadNext()
-
-        if (selectedSubtitleLanguage != null && activeCues.isNotEmpty()) {
-            val pos = positionMs
-            captionText = activeCues.firstOrNull { pos in it.startMs..it.endMs }?.text
-        } else if (selectedSubtitleLanguage == null) {
-            captionText = null
-        }
-    }
-
-    internal val listener = object : Player.Listener {
-        override fun onEvents(player: Player, events: Player.Events) {
-            syncFromPlayer()
-            if (events.contains(Player.EVENT_TIMELINE_CHANGED) || events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) rebuildQueue()
-        }
-
-        override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_ENDED) {
-                val p = controller ?: return
-                if (p.repeatMode == Player.REPEAT_MODE_ONE) return
-                if (p.currentMediaItemIndex + 1 < p.mediaItemCount) {
-                    p.seekTo(p.currentMediaItemIndex + 1, 0L)
-                    p.play()
-                } else if (autoPlayEnabled) {
-                    autoPlayNext()
+                if (player.isMusicMode || LiquidMiniPlayerPref.enabled) {
+                    LiquidMiniPlayer(
+                        player,
+                        onExpand = { player.expanded = true },
+                        showVideo = false,
+                        backdrop = pageBackdrop,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(start = 16.dp, end = 16.dp, bottom = navTop + MiniGap)
+                            .widthIn(max = MiniWidth)
+                            .graphicsLayer {
+                                translationY = dismiss.value
+                                alpha = (if (showPlayer) 0f else 1f) * (1f - (dismiss.value / (dismissDistance * 1.6f)).coerceIn(0f, 1f))
+                            }
+                            .draggable(
+                                state = rememberDraggableState { delta ->
+                                    if (morph.progress.value <= 0f && (delta > 0f || dismiss.value > 0f)) {
+                                        scope.launch { dismiss.snapTo((dismiss.value + delta).coerceAtLeast(0f)) }
+                                    } else {
+                                        morph.dragBy(delta)
+                                    }
+                                },
+                                orientation = Orientation.Vertical,
+                                onDragStopped = { velocity ->
+                                    if (dismiss.value > 0f) {
+                                        if (dismiss.value > dismissDistance || velocity > 800f) {
+                                            scope.launch {
+                                                if (!reduced) dismiss.animateTo(dismissDistance * 2.2f, tween(170, easing = FastOutSlowInEasing))
+                                                player.close()
+                                            }
+                                        } else {
+                                            scope.launch { dismiss.snapTo(0f) }
+                                        }
+                                    } else {
+                                        morph.settle(velocity, reduced)
+                                    }
+                                },
+                            ),
+                    )
+                } else {
+                    val cardWidthPx = with(density) { 200.dp.toPx() }
+                    val screenW = constraints.maxWidth.toFloat()
+                    val screenH = constraints.maxHeight.toFloat()
+                    MiniPlayer(
+                        state = player,
+                        onExpand = { player.expanded = true },
+                        showVideo = !showPlayer && !showFullscreen,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset { IntOffset(miniOffsetX.roundToInt(), miniOffsetY.roundToInt()) }
+                            .padding(start = 16.dp, end = 16.dp, bottom = navTop + MiniGap)
+                            .widthIn(max = 200.dp)
+                            .pointerInput(Unit) {
+                                detectDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    val minX = -(screenW - cardWidthPx - 32.dp.toPx())
+                                    val maxX = 0f
+                                    miniOffsetX = (miniOffsetX + dragAmount.x).coerceIn(minX, maxX)
+                                    val minY = -(screenH - 240.dp.toPx())
+                                    val maxY = 80.dp.toPx()
+                                    miniOffsetY = (miniOffsetY + dragAmount.y).coerceIn(minY, maxY)
+                                }
+                            }
+                            .graphicsLayer {
+                                translationY = dismiss.value
+                                alpha = (if (showPlayer) 0f else 1f) * (1f - (dismiss.value / (dismissDistance * 1.6f)).coerceIn(0f, 1f))
+                            },
+                    )
                 }
             }
-        }
 
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (mediaItem != null) onPlayerMovedTo(mediaItem)
-            val lang = selectedSubtitleLanguage
-            if (lang != null) {
-                setSubtitleLanguage(lang)
-            } else {
-                captionText = null
-                activeCues = emptyList()
+            val selectTab: (Tab) -> Unit = { selected ->
+                when {
+                    selected == tab && openSearch -> openSearch = false
+                    selected == tab && openChannel != null -> openChannel = null
+                    selected == tab && openPlaylist != null -> openPlaylist = null
+                    selected == tab && openAllSubscriptions -> openAllSubscriptions = false
+                    selected == tab -> scrollToTop[selected] = (scrollToTop[selected] ?: 0) + 1
+                    else -> {
+                        openPlaylist = null
+                        openChannel = null
+                        openAllSubscriptions = false
+                        openSearch = false
+                        tab = selected
+                    }
+                }
             }
-        }
 
-        override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) {
-            val text = cueGroup.cues
-                .mapNotNull { cue -> cue.text?.toString()?.takeIf { it.isNotBlank() } }
-                .joinToString("\n")
-            if (text.isNotBlank()) {
-                captionText = text
+            val showBottomBar = !openSettings && shortsEntry == null && !pip.active && (tab != Tab.Shorts || !isShortsCommentsOpen)
+            AnimatedVisibility(
+                visible = showBottomBar,
+                enter = slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(130)),
+                exit = slideOutVertically(tween(170, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(110)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 16.dp, end = 16.dp, bottom = stackBottom + NavLift)
+                    .widthIn(max = NavWidth)
+                    .fillMaxWidth(),
+            ) {
+                LiquidBottomBar(
+                    selectedTabIndex = { Tab.entries.indexOf(tab).coerceAtLeast(0) },
+                    onTabSelected = { index -> Tab.entries.getOrNull(index)?.let(selectTab) },
+                    backdrop = pageBackdrop,
+                    isDarkSurface = tab == Tab.Shorts,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Tab.entries.forEach { t ->
+                        LiquidNavTab(t, t == tab, isDarkSurface = tab == Tab.Shorts) { selectTab(t) }
+                    }
+                }
             }
-        }
 
-        override fun onVideoSizeChanged(videoSize: VideoSize) = takeVideoSize(videoSize)
-
-        override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
-            val vs = controller?.videoSize ?: return
-            if (vs.width <= 0 || vs.height <= 0) return
-            val w = (vs.width * vs.pixelWidthHeightRatio).roundToInt()
-            describeFormat(w, vs.height)
-        }
-
-        override fun onRenderedFirstFrame() {
-            Log.i("YTXTubeTime", "first frame +${android.os.SystemClock.elapsedRealtime() - openedAt}ms")
-            firstFrameRendered = true
-        }
-
-        override fun onPlayerError(e: PlaybackException) {
-            val status = (e.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
-            Log.w(TAG, "playback error ${e.errorCodeName}${status?.let { " (HTTP $it)" } ?: ""} for ${current?.id}", e)
-
-            if (e.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS && StreamRecovery.recovering == current?.id) return
-            error = when (e.errorCode) {
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Lost the connection. Check your network and try again."
-                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "YouTube refused the stream. Try again."
-                else -> "This video couldn't be played."
+            shortsEntry?.let { entry ->
+                Box(Modifier.fillMaxSize().background(Color.Black)) {
+                    ShortsScreen(
+                        onBack = { shortsEntry = null },
+                        onSignIn = { signingIn = true },
+                        onSearch = { openSearch = true },
+                        bottomInset = 12.dp,
+                        startItem = entry,
+                        active = openChannel == null && !openSearch,
+                        onOpenChannel = { url ->
+                            shortsEntry = null
+                            player.expanded = false
+                            if (channelState?.url != url) channelState = ChannelState(url, scope)
+                            openChannel = url
+                        },
+                    )
+                }
             }
-        }
-    }
 
-    private fun takeVideoSize(videoSize: VideoSize) {
-        if (videoSize.width <= 0 || videoSize.height <= 0) return
-        videoAspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
-        aspectFromFrames = true
-
-        val w = (videoSize.width * videoSize.pixelWidthHeightRatio).roundToInt()
-        describeFormat(w, videoSize.height)
-    }
-
-    private fun describeFormat(width: Int, height: Int) {
-        val tier = qualityTier(width, height)
-        if (decodedHeight != tier) {
-            Log.i("YTXTubeTime", "now ${tier}p (${width}×${height}) at +${android.os.SystemClock.elapsedRealtime() - openedAt}ms")
-        }
-        decodedHeight = tier
-        val formats = controller?.currentTracks?.groups.orEmpty()
-            .filter { it.type == C.TRACK_TYPE_VIDEO }
-            .flatMap { g -> (0 until g.length).map { g.getTrackFormat(it) } }
-        val format = formats.firstOrNull { it.height == height }
-        val resolvedFps = format?.frameRate?.takeIf { it > 30f }?.roundToInt()
-            ?: details?.fpsByHeight?.get(tier)?.takeIf { it > 30 }
-        playingFps = resolvedFps
-        val fpsSuffix = resolvedFps?.toString().orEmpty()
-        if (format == null) {
-            playingFormat = "${tier}p${fpsSuffix}"
-            return
-        }
-        run {
-            val codec = when {
-                format.codecs?.startsWith("avc") == true -> "H.264"
-                format.codecs?.startsWith("vp9") == true || format.codecs?.startsWith("vp09") == true -> "VP9"
-                format.codecs?.startsWith("av01") == true -> "AV1"
-                else -> format.codecs ?: format.sampleMimeType ?: "?"
+            if (showFullscreen) {
+                Box(Modifier.fillMaxSize().layerBackdrop(playerBackdrop)) {
+                    FullscreenPlayer(player, onExit = { exitFullscreen() })
+                }
+            } else if (showPlayer) {
+                Box(Modifier.fillMaxSize().layerBackdrop(playerBackdrop)) {
+                    PlayerScreen(
+                        player, morph,
+                        onOpen = player::open,
+                        onCollapse = { player.expanded = false },
+                        onFullscreen = { toggleFullscreen() },
+                        onSignIn = { signingIn = true },
+                    )
+                }
             }
-            val auto = if (formats.size > 1) "Auto" else null
-            val labelTier = qualityTier(format.width, format.height)
-            val codecText = format.codecs?.lowercase(java.util.Locale.US).orEmpty()
-            val hdr = format.colorInfo?.let {
-                it.colorTransfer == C.COLOR_TRANSFER_ST2084 || it.colorTransfer == C.COLOR_TRANSFER_HLG ||
-                    it.hdrStaticInfo != null
-            } == true || codecText.contains("vp09.02") || codecText.contains("vp9.2") ||
-                (codecText.startsWith("av01") &&
-                    (codecText.split('.').getOrNull(3)?.take(2)?.toIntOrNull() ?: 0) >= 10)
-            playingFormat = listOfNotNull(
-                auto,
-                "${labelTier}p${fpsSuffix}",
-                if (hdr) "HDR" else null,
-                codec,
-                format.id?.substringAfterLast(":")?.let { "itag $it" },
-            ).joinToString(" · ")
+
+            if (signingIn) {
+                SignInScreen(
+                    onDone = {
+                        signingIn = false
+                        lib.reset()
+                        lib.home.refresh()
+                        lib.loadChannels()
+                        player.refreshAccountState()
+                    },
+                    onCancel = { signingIn = false },
+                )
+            }
+
+            when (player.sheet) {
+                PlayerSheet.Quality -> QualitySheet(player, onDismiss = { player.sheet = null })
+                PlayerSheet.Subtitles -> SubtitlesSheet(player, onDismiss = { player.sheet = null })
+                PlayerSheet.Settings -> Unit
+                PlayerSheet.Comments -> Unit
+                PlayerSheet.Queue -> QueueSheet(player, onDismiss = { player.sheet = null })
+                PlayerSheet.Speed -> Unit
+                PlayerSheet.Audio -> Unit
+                null -> Unit
+            }
+
+            AnimatedVisibility(
+                visible = player.sheet == PlayerSheet.Settings,
+                enter = fadeIn(tween(160, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(130)),
+            ) {
+                PlayerSettingsSheet(player, playerBackdrop, onDismiss = { player.sheet = null })
+            }
+
+            AnimatedVisibility(
+                visible = player.sheet == PlayerSheet.Speed,
+                enter = fadeIn(tween(160, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(130)),
+            ) {
+                SpeedSheet(player, playerBackdrop, onDismiss = { player.sheet = null })
+            }
+
+            AnimatedVisibility(
+                visible = player.sheet == PlayerSheet.Audio,
+                enter = fadeIn(tween(160, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(130)),
+            ) {
+                AudioTrackSheet(player, playerBackdrop, onDismiss = { player.sheet = null })
+            }
+
+            player.downloadFor?.let { video ->
+                DownloadQualitySheet(
+                    video = video,
+                    onDownloadStarted = { msg ->
+                        downloadingVideo = video
+                        downloadBannerDismissed = false
+                        downloadNotice = msg
+                    },
+                    onDismiss = { player.downloadFor = null },
+                )
+            }
+
+            val showDownloadPill = (Downloads.busy || downloadNotice != null) && !downloadBannerDismissed && !showFullscreen
+            AnimatedVisibility(
+                visible = showDownloadPill,
+                enter = slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it } + fadeIn(),
+                exit = slideOutVertically(tween(170, easing = FastOutSlowInEasing)) { it } + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = navTop + (if (hasMini) MiniHeight + MiniGap else 0.dp) + 8.dp)
+                    .padding(horizontal = 16.dp)
+                    .widthIn(max = NavWidth)
+                    .fillMaxWidth(),
+            ) {
+                LiquidDownloadProgressPill(
+                    video = downloadingVideo,
+                    busy = Downloads.busy,
+                    progress = Downloads.progress,
+                    statusMessage = downloadNotice,
+                    backdrop = pageBackdrop,
+                    onOpenDownloads = {
+                        tab = Tab.Downloads
+                        if (showPlayer) player.expanded = false
+                    },
+                    onDismiss = {
+                        downloadBannerDismissed = true
+                        downloadNotice = null
+                    },
+                )
+            }
+
+            optionsFor?.let { video -> VideoOptionsSheet(video, player, onDismiss = { optionsFor = null }) }
+
+            if (!showPlayer) {
+                QueueMessage(player, Modifier.align(Alignment.BottomCenter).padding(bottom = navTop + (if (hasMini) MiniHeight + MiniGap else 0.dp) + 12.dp))
+            }
+
+            if (pip.active) {
+                Box(Modifier.fillMaxSize().background(Color.Black)) {
+                    sharedSurface(Modifier.fillMaxSize().aspectFit(player.videoAspect))
+                }
+            }
+
+            UpdateOverlay(updateState, pageBackdrop)
         }
     }
 }
 
 @Composable
-fun rememberPlayerState(): PlayerState {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val state = remember { PlayerState(scope) }
-    DisposableEffect(context) {
-        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
-        future.addListener({
-            runCatching { future.get() }.getOrNull()?.let { controller ->
-                state.controller = controller
-                controller.addListener(state.listener)
-                state.onConnected()
-            }
-        }, ContextCompat.getMainExecutor(context))
-        onDispose {
-            state.controller?.removeListener(state.listener)
-            MediaController.releaseFuture(future)
-            state.controller = null
-        }
-    }
+private fun LiquidDownloadProgressPill(
+    video: VideoItem?,
+    busy: Boolean,
+    progress: Float,
+    statusMessage: String?,
+    backdrop: Backdrop,
+    onOpenDownloads: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    val dark = isSystemInDarkTheme() || ThemeSettings.mode == "dark" || ThemeSettings.mode == "amoled"
+    val shape = RoundedCornerShape(16.dp)
+    val pct = if (busy) (progress.coerceIn(0f, 1f) * 100f).roundToInt() else 100
+    val tint = if (dark) Color(0xFF1A1C22).copy(alpha = 0.64f) else Color(0xFFF5F6FA).copy(alpha = 0.74f)
+    val spec = glassSpec(
+        shape = shape,
+        tint = tint,
+        blur = 18.dp,
+        refractionHeight = 14.dp,
+        refractionAmount = 18.dp,
+    )
 
-    LaunchedEffect(state.isPlaying) {
-        while (isActive && state.isPlaying) {
-            state.syncFromPlayer()
-            delay(250)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlass(backdrop, spec)
+            .clickable(onClick = onOpenDownloads),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Thumbnail(
+                url = video?.thumbnail,
+                modifier = Modifier.size(width = 64.dp, height = 38.dp),
+                radius = 8,
+                videoId = video?.id,
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = video?.title?.ifBlank { null } ?: "Downloading media",
+                        color = c.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "$pct%",
+                        color = c.onSurface,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                    )
+                }
+                Spacer(Modifier.height(3.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (busy) (statusMessage ?: "Downloading...") else (statusMessage ?: "Download complete"),
+                        color = c.onSurfaceVariant,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(c.onSurface.copy(alpha = 0.14f))
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Dismiss",
+                            tint = c.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.5.dp)
+                .background(c.onSurface.copy(alpha = 0.12f)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(if (busy) progress.coerceIn(0.03f, 1f) else 1f)
+                    .fillMaxHeight()
+                    .background(Color(0xFF3EA6FF)),
+            )
         }
     }
-    return state
 }
 
-enum class PlayerSheet { Quality, Comments, Queue, Settings, Speed, Audio, Subtitles }
+@Composable
+private fun QueueMessage(player: PlayerState, modifier: Modifier) {
+    val message = player.actionMessage ?: return
+    LaunchedEffect(message) {
+        delay(2_000)
+        player.actionMessage = null
+    }
+    val c = MaterialTheme.colorScheme
+    Box(modifier.clip(RoundedCornerShape(50)).background(c.inverseSurface).padding(horizontal = 18.dp, vertical = 11.dp)) {
+        Text(message, color = c.inverseOnSurface, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+    }
+}
 
-private const val TAG = "YTXTube"
+@Composable
+private fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier = Modifier) {
+    val c = MaterialTheme.colorScheme
+    val view = LocalView.current
+    val reduced = rememberReducedMotion()
+    val shape = RoundedCornerShape(32.dp)
+
+    Surface(
+        modifier = modifier
+            .widthIn(max = NavWidth)
+            .height(NavHeight)
+            .fillMaxWidth()
+            .shadow(
+                elevation = 16.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = 0.20f),
+                spotColor = Color.Black.copy(alpha = 0.30f),
+            ),
+        shape = shape,
+        color = c.surfaceContainerHigh,
+        tonalElevation = 6.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Tab.entries.forEach { t ->
+                val active = t == selected
+                val contentColor by animateColorAsState(
+                    if (active) c.onSurface else c.onSurfaceVariant,
+                    animationSpec = tween(180),
+                    label = "tabContentColor",
+                )
+                val pillColor by animateColorAsState(
+                    if (active) c.onSurface.copy(alpha = 0.12f) else Color.Transparent,
+                    animationSpec = tween(180),
+                    label = "tabPillColor",
+                )
+                val iconScale by animateFloatAsState(
+                    if (active) 1.08f else 1.0f,
+                    animationSpec = if (reduced) snap() else spring(dampingRatio = 0.65f, stiffness = 450f),
+                    label = "iconScale",
+                )
+                val interaction = remember(t) { MutableInteractionSource() }
+
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable(interactionSource = interaction, indication = null) {
+                            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                            onSelect(t)
+                        },
+                    shape = RoundedCornerShape(24.dp),
+                    color = pillColor,
+                    contentColor = contentColor,
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(top = 2.5.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                if (active) t.selectedIcon else t.icon,
+                                contentDescription = t.label,
+                                tint = contentColor,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    },
+                            )
+                            Text(
+                                t.label,
+                                color = contentColor,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal data class YouTubeLinkTarget(val videoId: String, val isShort: Boolean)
+
+internal fun parseIncomingIntent(intent: Intent?): YouTubeLinkTarget? {
+    if (intent == null) return null
+    val raw = when (intent.action) {
+        Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+        Intent.ACTION_VIEW -> intent.dataString
+        else -> intent.dataString ?: intent.getStringExtra(Intent.EXTRA_TEXT)
+    } ?: return null
+    return parseYouTubeLink(raw)
+}
+
+internal fun parseYouTubeLink(text: String): YouTubeLinkTarget? {
+    if (text.isBlank()) return null
+    val urlRegex = Regex("""(?i)\b(?:https?://|vnd\.youtube:)?(?:(?:www\.|m\.)?youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/|v/)|youtu\.be/)([\w-]{11})""")
+    val match = urlRegex.find(text)
+    if (match != null) {
+        val videoId = match.groupValues[1]
+        val isShort = text.contains("/shorts/", ignoreCase = true)
+        return YouTubeLinkTarget(videoId, isShort)
+    }
+    if (text.matches(Regex("""^[\w-]{11}$"""))) {
+        return YouTubeLinkTarget(text, false)
+    }
+    return null
+}
+
+@Composable
+private fun SunilSonuLiquidGlassSplash() {
+    val context = LocalContext.current
+    var visible by remember { mutableStateOf(true) }
+    val logoScale = remember { Animatable(0.45f) }
+    val logoAlpha = remember { Animatable(0f) }
+    val textAlpha = remember { Animatable(0f) }
+    val textOffsetY = remember { Animatable(24f) }
+
+    val appIconBitmap = remember {
+        runCatching {
+            val drawable = context.packageManager.getApplicationIcon(context.applicationInfo)
+            val w = drawable.intrinsicWidth.coerceAtLeast(192)
+            val h = drawable.intrinsicHeight.coerceAtLeast(192)
+            val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            drawable.setBounds(0, 0, canvas.width, canvas.height)
+            drawable.draw(canvas)
+            bmp.asImageBitmap()
+        }.getOrNull()
+    }
+
+    LaunchedEffect(Unit) {
+        launch {
+            logoAlpha.animateTo(1f, animationSpec = tween(320))
+        }
+        launch {
+            logoScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessLow,
+                ),
+            )
+        }
+        delay(220)
+        launch {
+            textAlpha.animateTo(1f, animationSpec = tween(420, easing = FastOutSlowInEasing))
+        }
+        launch {
+            textOffsetY.animateTo(0f, animationSpec = tween(420, easing = FastOutSlowInEasing))
+        }
+        delay(1350)
+        visible = false
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(120)),
+        exit = fadeOut(tween(360)),
+    ) {
+        val primary = MaterialTheme.colorScheme.primary
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF06070B))
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            primary.copy(alpha = 0.34f),
+                            Color(0xFF0C0E17),
+                            Color(0xFF06070B),
+                        )
+                    )
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            val glassShape = RoundedCornerShape(34.dp)
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 32.dp)
+                    .widthIn(min = 270.dp, max = 330.dp)
+                    .shadow(28.dp, glassShape)
+                    .clip(glassShape)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.22f),
+                                primary.copy(alpha = 0.14f),
+                                Color.White.copy(alpha = 0.07f),
+                            )
+                        )
+                    )
+                    .border(
+                        width = 1.4.dp,
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.72f),
+                                primary.copy(alpha = 0.50f),
+                                Color.White.copy(alpha = 0.22f),
+                            )
+                        ),
+                        shape = glassShape,
+                    )
+                    .padding(horizontal = 32.dp, vertical = 36.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(92.dp)
+                        .graphicsLayer {
+                            scaleX = logoScale.value
+                            scaleY = logoScale.value
+                            alpha = logoAlpha.value
+                        }
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    Color.White.copy(alpha = 0.28f),
+                                    primary.copy(alpha = 0.24f),
+                                )
+                            )
+                        )
+                        .border(1.5.dp, Color.White.copy(alpha = 0.62f), CircleShape)
+                        .padding(12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (appIconBitmap != null) {
+                        Image(
+                            bitmap = appIconBitmap,
+                            contentDescription = "Sunil Sonu YouTube",
+                            modifier = Modifier.fillMaxSize().clip(CircleShape),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(22.dp))
+
+                Column(
+                    modifier = Modifier.graphicsLayer {
+                        alpha = textAlpha.value
+                        translationY = textOffsetY.value
+                    },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "Welcome to",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White.copy(alpha = 0.82f),
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Sunil Sonu",
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        letterSpacing = 0.4.sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "YouTube",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = primary,
+                        textAlign = TextAlign.Center,
+                        letterSpacing = 1.2.sp,
+                    )
+                }
+            }
+        }
+    }
+}
