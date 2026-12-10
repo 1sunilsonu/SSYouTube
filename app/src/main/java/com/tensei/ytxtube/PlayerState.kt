@@ -121,11 +121,7 @@ class PlayerState(private val scope: CoroutineScope) {
             player.play()
             return
         }
-        if (isMusicMode && musicQueue.isNotEmpty()) {
-            openMusicQueue(musicQueue, 0, expanded)
-            return
-        }
-        if (!isMusicMode && queue.isNotEmpty()) {
+        if (queue.isNotEmpty()) {
             playFromQueue(0)
         } else {
             autoPlayNext()
@@ -261,40 +257,17 @@ class PlayerState(private val scope: CoroutineScope) {
     }
 
     fun openMusic(item: VideoItem, expand: Boolean = true) {
-        openMusicQueue(listOf(item), 0, expand)
+        open(item, expand)
     }
 
     fun openMusicQueue(items: List<VideoItem>, index: Int, expand: Boolean = true) {
         val item = items.getOrNull(index) ?: return
-        SessionWarmup.onPlaybackRequested()
-        if (item.localUri == null) StreamCache.prefetch(item.id)
-        isMusicMode = true
-        applyVideoTrack()
-        musicQueue = items.drop(index + 1).filter { it.id != item.id }
-        if (expand) expanded = true
-        if (current?.id == item.id && error == null) {
-            seekTo(0L)
-            controller?.play()
-            return
-        }
-        known[item.id] = item
-        show(item, startPlayback = true)
+        open(item, expand)
+        items.drop(index + 1).filter { it.id != item.id }.forEach { addToQueue(it) }
     }
 
     fun playNextMusic(item: VideoItem) {
-        val player = controller
-        known[item.id] = item
-        if (current == null || player == null || player.mediaItemCount == 0) {
-            openMusic(item, expand = false)
-            return
-        }
-        musicQueue = listOf(item) + musicQueue.filter { it.id != item.id }
-        actionMessage = "Playing next"
-        if (player.playbackState == Player.STATE_ENDED) {
-            openMusicQueue(musicQueue, 0, expanded)
-        } else {
-            maybePreloadNext()
-        }
+        playNext(item)
     }
 
     private var openedAt = 0L
@@ -304,6 +277,8 @@ class PlayerState(private val scope: CoroutineScope) {
         loadJob?.cancel()
         preloadedNextId = null
         autoAdvancing = false
+        isMusicMode = false
+        AudioOnly.set(false)
         recordPlayedId(item.id)
         if (startPlayback) {
             runCatching { controller?.pause() }
@@ -317,7 +292,6 @@ class PlayerState(private val scope: CoroutineScope) {
         openedAt = android.os.SystemClock.elapsedRealtime()
         Log.i("YTXTubeTime", "open ${item.id}")
         current = item
-        if (isMusicMode) runCatching { RecentMusic.record(item) }
         details = null
         error = null
         firstFrameRendered = false
@@ -394,10 +368,6 @@ class PlayerState(private val scope: CoroutineScope) {
                 if (!d.playable) {
                     isBuffering = false
                     error = "No playable stream was found for this video."
-                    if (isMusicMode && autoPlayEnabled) {
-                        delay(600L)
-                        if (current?.id == item.id) autoPlayNext()
-                    }
                 } else if (startPlayback) {
                     startPlayback(d.item)
                 }
@@ -537,16 +507,12 @@ class PlayerState(private val scope: CoroutineScope) {
     private fun nextCandidate(): VideoItem? {
         val curr = current ?: return null
         val currId = curr.id
-        if (isMusicMode && musicQueue.isNotEmpty()) return musicQueue.firstOrNull { it.id != currId }
-        if (!isMusicMode && queue.isNotEmpty()) return queue.firstOrNull { it.id != currId }
+        if (queue.isNotEmpty()) return queue.firstOrNull { it.id != currId }
         if (!autoPlayEnabled) return null
-        val relList = details?.related.orEmpty().filter { it.id != currId && it.id !in recentPlayedIds }
-            .ifEmpty { details?.related.orEmpty().filter { it.id != currId } }
-        return if (isMusicMode || isMusicTrack(curr)) {
-            relList.firstOrNull { isMusicTrack(it) } ?: relList.firstOrNull()
-        } else {
-            relList.firstOrNull { it.channel.equals(curr.channel, ignoreCase = true) } ?: relList.firstOrNull()
-        }
+        val relList = details?.related.orEmpty()
+            .filter { it.id != currId && !it.isLive && it.id !in recentPlayedIds }
+            .ifEmpty { details?.related.orEmpty().filter { it.id != currId && !it.isLive } }
+        return relList.firstOrNull { it.channel.equals(curr.channel, ignoreCase = true) } ?: relList.firstOrNull()
     }
 
     private fun maybePreloadNext() {
@@ -562,27 +528,17 @@ class PlayerState(private val scope: CoroutineScope) {
         if (autoAdvancing) return
         val curr = current ?: return
         val currId = curr.id
-        val treatAsMusic = isMusicMode || isMusicTrack(curr)
 
-        if (isMusicMode && musicQueue.isNotEmpty()) {
-            val nextTrack = musicQueue.first()
-            actionMessage = "Up next: ${nextTrack.title}"
-            openMusicQueue(musicQueue, 0, expanded)
-            return
-        }
+        val relList = details?.related.orEmpty()
+            .filter { it.id != currId && !it.isLive && it.id !in recentPlayedIds }
+            .ifEmpty { details?.related.orEmpty().filter { it.id != currId && !it.isLive } }
 
-        val relList = details?.related.orEmpty().filter { it.id != currId && it.id !in recentPlayedIds }
-            .ifEmpty { details?.related.orEmpty().filter { it.id != currId } }
-
-        val immediateNext = if (treatAsMusic) {
-            relList.firstOrNull { isMusicTrack(it) } ?: relList.firstOrNull()
-        } else {
-            relList.firstOrNull { it.channel.equals(curr.channel, ignoreCase = true) } ?: relList.firstOrNull()
-        }
+        val immediateNext = relList.firstOrNull { it.channel.equals(curr.channel, ignoreCase = true) }
+            ?: relList.firstOrNull()
 
         if (immediateNext != null) {
             actionMessage = "Up next: ${immediateNext.title}"
-            if (treatAsMusic) openMusic(immediateNext, expand = expanded) else open(immediateNext, expand = expanded)
+            open(immediateNext, expand = expanded)
             return
         }
 
@@ -592,13 +548,10 @@ class PlayerState(private val scope: CoroutineScope) {
             try {
                 val fromDetails = withContext(Dispatchers.IO) {
                     runCatching { YouTube.details(currId).related }.getOrDefault(emptyList())
-                }.filter { it.id != currId && it.id !in recentPlayedIds }
+                }.filter { it.id != currId && !it.isLive && it.id !in recentPlayedIds }
 
-                var resolvedNext = if (treatAsMusic) {
-                    fromDetails.firstOrNull { isMusicTrack(it) } ?: fromDetails.firstOrNull()
-                } else {
-                    fromDetails.firstOrNull { it.channel.equals(curr.channel, ignoreCase = true) } ?: fromDetails.firstOrNull()
-                }
+                var resolvedNext = fromDetails.firstOrNull { it.channel.equals(curr.channel, ignoreCase = true) }
+                    ?: fromDetails.firstOrNull()
 
                 if (resolvedNext == null) {
                     val cleanTitle = curr.title
@@ -608,14 +561,10 @@ class PlayerState(private val scope: CoroutineScope) {
                     val query = listOf(cleanTitle, curr.channel)
                         .filter { it.isNotBlank() }
                         .joinToString(" ")
-                        .ifBlank { "trending hindi songs" }
+                        .ifBlank { "trending videos india" }
 
                     val searchHits = withContext(Dispatchers.IO) {
-                        if (treatAsMusic) {
-                            runCatching { YouTube.searchMusic(query) }.getOrDefault(emptyList())
-                        } else {
-                            runCatching { YouTube.searchPage(query, null).videos }.getOrDefault(emptyList())
-                        }
+                        runCatching { YouTube.searchPage(query, null).videos }.getOrDefault(emptyList())
                     }.filter { it.id != currId && !it.isLive }
 
                     resolvedNext = searchHits.firstOrNull { it.id !in recentPlayedIds }
@@ -624,11 +573,7 @@ class PlayerState(private val scope: CoroutineScope) {
 
                 if (resolvedNext != null && current?.id == currId) {
                     actionMessage = "Up next: ${resolvedNext.title}"
-                    if (treatAsMusic) {
-                        openMusic(resolvedNext, expand = expanded)
-                    } else {
-                        open(resolvedNext, expand = expanded)
-                    }
+                    open(resolvedNext, expand = expanded)
                 } else {
                     isBuffering = false
                 }
@@ -981,7 +926,6 @@ class PlayerState(private val scope: CoroutineScope) {
     fun setBackground(background: Boolean) {
         if (wantBackground == background) return
         wantBackground = background
-        if (isMusicMode) return
         applyVideoTrack()
     }
 
@@ -989,7 +933,6 @@ class PlayerState(private val scope: CoroutineScope) {
 
     private fun applyVideoTrack() {
         runCatching {
-            if (isMusicMode) return
             val off = AudioOnly.enabled || wantBackground
             val player = controller ?: return
             if (player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO) == off) return
@@ -1079,9 +1022,7 @@ class PlayerState(private val scope: CoroutineScope) {
                 if (p.currentMediaItemIndex + 1 < p.mediaItemCount) {
                     p.seekTo(p.currentMediaItemIndex + 1, 0L)
                     p.play()
-                } else if (isMusicMode && musicQueue.isNotEmpty()) {
-                    openMusicQueue(musicQueue, 0, expanded)
-                } else if (autoPlayEnabled || isMusicMode) {
+                } else if (autoPlayEnabled) {
                     autoPlayNext()
                 }
             }
@@ -1131,12 +1072,6 @@ class PlayerState(private val scope: CoroutineScope) {
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Lost the connection. Check your network and try again."
                 PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "YouTube refused the stream. Try again."
                 else -> "This video couldn't be played."
-            }
-            if (isMusicMode && autoPlayEnabled) {
-                safeScope.launch {
-                    delay(1_200L)
-                    if (error != null) autoPlayNext()
-                }
             }
         }
     }
