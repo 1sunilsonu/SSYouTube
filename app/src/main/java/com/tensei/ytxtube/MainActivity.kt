@@ -3,6 +3,7 @@ package com.tensei.ytxtube
 import android.Manifest
 import android.app.Activity
 import android.content.ComponentCallbacks2
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -83,6 +84,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -125,6 +127,104 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+object LiquidMiniPlayerPref {
+    private const val PREFS_NAME = "mini_player_settings"
+    private const val KEY_ENABLED = "liquid_mini_player"
+    private var initialized = false
+    var enabled by mutableStateOf(false)
+        private set
+
+    fun init(context: Context) {
+        if (initialized) return
+        initialized = true
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val fallback = runCatching { MiniPlayerSettings.useLiquidMiniPlayer }.getOrDefault(false)
+        val value = if (prefs.contains(KEY_ENABLED)) prefs.getBoolean(KEY_ENABLED, fallback) else fallback
+        enabled = value
+        syncLegacy(context, value)
+    }
+
+    fun set(context: Context, value: Boolean) {
+        initialized = true
+        enabled = value
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ENABLED, value)
+            .apply()
+        syncLegacy(context, value)
+    }
+
+    private fun syncLegacy(context: Context, value: Boolean) {
+        runCatching {
+            val clazz = MiniPlayerSettings::class.java
+            clazz.methods.firstOrNull {
+                (it.name == "updateUseLiquidMiniPlayer" || it.name == "setUseLiquidMiniPlayer") && it.parameterCount == 1
+            }?.invoke(MiniPlayerSettings, value)
+            clazz.declaredFields.forEach { field ->
+                field.isAccessible = true
+                val held = field.get(MiniPlayerSettings)
+                if (held is MutableState<*>) {
+                    @Suppress("UNCHECKED_CAST")
+                    (held as MutableState<Boolean>).value = value
+                } else if (field.type == Boolean::class.javaPrimitiveType || field.type == Boolean::class.java) {
+                    field.setBoolean(MiniPlayerSettings, value)
+                }
+            }
+            clazz.methods.firstOrNull { it.name == "init" && it.parameterCount == 1 }
+                ?.invoke(MiniPlayerSettings, context)
+        }
+    }
+}
+
+object PipPref {
+    private const val PREFS_NAME = "pip_settings"
+    private const val KEY_ENABLED = "enabled"
+    private var initialized = false
+    var enabled by mutableStateOf(true)
+        private set
+
+    fun init(context: Context) {
+        if (initialized) return
+        initialized = true
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val fallback = runCatching { PipSettings.enabled }.getOrDefault(true)
+        val value = if (prefs.contains(KEY_ENABLED)) prefs.getBoolean(KEY_ENABLED, fallback) else fallback
+        enabled = value
+        syncLegacy(context, value)
+    }
+
+    fun set(context: Context, value: Boolean) {
+        initialized = true
+        enabled = value
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ENABLED, value)
+            .apply()
+        syncLegacy(context, value)
+    }
+
+    private fun syncLegacy(context: Context, value: Boolean) {
+        runCatching {
+            val clazz = PipSettings::class.java
+            clazz.methods.firstOrNull {
+                (it.name == "updateEnabled" || it.name == "setEnabled") && it.parameterCount == 1
+            }?.invoke(PipSettings, value)
+            clazz.declaredFields.forEach { field ->
+                field.isAccessible = true
+                val held = field.get(PipSettings)
+                if (held is MutableState<*>) {
+                    @Suppress("UNCHECKED_CAST")
+                    (held as MutableState<Boolean>).value = value
+                } else if (field.type == Boolean::class.javaPrimitiveType || field.type == Boolean::class.java) {
+                    field.setBoolean(PipSettings, value)
+                }
+            }
+            clazz.methods.firstOrNull { it.name == "init" && it.parameterCount == 1 }
+                ?.invoke(PipSettings, context)
+        }
+    }
+}
 
 private object ColdStartSplashState {
     var hasPlayed = false
@@ -169,6 +269,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LiquidMiniPlayerPref.init(this)
+        PipPref.init(this)
         SessionWarmup.init(this)
         enableEdgeToEdge()
         RefreshRateSettings.applyToActivity(this)
@@ -214,7 +316,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (!PipSettings.enabled) return
+        if (!PipPref.enabled) return
         val sp = shortsPlayerHolder
         if (sp != null && sp.isPlaying) {
             sp.pause()
@@ -302,13 +404,15 @@ fun YtxTubeApp() {
     var channelState by remember { mutableStateOf<ChannelState?>(null) }
     val playlistFeed = remember(openPlaylist?.id) { openPlaylist?.let { lib.playlistFeed(it.id) } }
     val updateState = remember { UpdateState(scope) }
-    val appFlipRotation = remember { androidx.compose.animation.core.Animatable(0f) }
+    val appFlipRotation = remember { Animatable(0f) }
     val appContext = LocalContext.current
 
     LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(600)
+        LiquidMiniPlayerPref.init(appContext)
+        PipPref.init(appContext)
+        delay(600)
         SessionWarmup.start(appContext)
-        kotlinx.coroutines.delay(800)
+        delay(800)
         updateState.check()
     }
     LaunchedEffect(updateState.message) {
@@ -377,7 +481,7 @@ fun YtxTubeApp() {
     }
     LaunchedEffect(downloadNotice) {
         if (downloadNotice != null && !Downloads.busy) {
-            kotlinx.coroutines.delay(3500)
+            delay(3500)
             downloadNotice = null
         }
     }
@@ -408,8 +512,10 @@ fun YtxTubeApp() {
     val isVideoPlaying = player.isPlaying && !player.isMusicMode
     val isShortsPlaying = (tab == Tab.Shorts || shortsEntry != null) && mainActivity?.shortsPlayerHolder?.isPlaying == true
 
-    LaunchedEffect(isVideoPlaying, isShortsPlaying, player.videoAspect) {
-        if (isShortsPlaying) {
+    LaunchedEffect(isVideoPlaying, isShortsPlaying, player.videoAspect, PipPref.enabled) {
+        if (!PipPref.enabled) {
+            pip.updateAutoPip(false)
+        } else if (isShortsPlaying) {
             pip.updateAutoPip(true, 9f / 16f)
         } else if (isVideoPlaying) {
             pip.updateAutoPip(true, player.videoAspect.takeIf { it > 0 } ?: (16f / 9f))
@@ -489,7 +595,7 @@ fun YtxTubeApp() {
     BackHandler(enabled = !player.expanded && openSettings) { openSettings = false }
     BackHandler(enabled = !player.expanded && openAllSubscriptions && openChannel == null) { openAllSubscriptions = false }
     BackHandler(enabled = !player.expanded && tab != Tab.Home && openPlaylist == null && openChannel == null && !openAllSubscriptions) {
-        if (tab == Tab.Shorts && isShortsPlaying && pip.supported) {
+        if (tab == Tab.Shorts && isShortsPlaying && PipPref.enabled && pip.supported) {
             val entered = pip.enter(9f / 16f)
             if (!entered) tab = Tab.Home
         } else {
@@ -501,7 +607,6 @@ fun YtxTubeApp() {
     BackHandler(enabled = signingIn) { signingIn = false }
     BackHandler(enabled = !player.expanded && openChannel != null) { openChannel = null }
 
-    BackHandler(enabled = showFullscreen) { exitFullscreen() }
     BackHandler(enabled = shortsEntry != null) {
         mainActivity?.shortsPlayerHolder?.pause()
         shortsEntry = null
@@ -512,7 +617,7 @@ fun YtxTubeApp() {
         tab == Tab.Home && openPlaylist == null && openChannel == null &&
         !openSearch && !signingIn && !showFullscreen && shortsEntry == null && !updateState.visible
     BackHandler(enabled = canHandleRootBack) {
-        if (isVideoPlaying && pip.supported) {
+        if (isVideoPlaying && PipPref.enabled && pip.supported) {
             val entered = pip.enter(player.videoAspect.takeIf { it > 0 } ?: (16f / 9f))
             if (!entered) {
                 pip.updateAutoPip(false)
@@ -538,7 +643,7 @@ fun YtxTubeApp() {
         val stageTopPx = with(density) {
             WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx()
         }
-        val isLiquidMini = player.isMusicMode || MiniPlayerSettings.useLiquidMiniPlayer
+        val isLiquidMini = player.isMusicMode || LiquidMiniPlayerPref.enabled
         val geometry = remember(constraints.maxWidth, constraints.maxHeight, stackBottom, density, stageAspect, stageTopPx, miniOffsetX, miniOffsetY, isLiquidMini) {
             with(density) {
                 val w = constraints.maxWidth.toFloat()
@@ -766,11 +871,11 @@ fun YtxTubeApp() {
             }
 
             if (hasMini && !openSettings && tab != Tab.Shorts && shortsEntry == null) {
-                val dismiss = remember { androidx.compose.animation.core.Animatable(0f) }
+                val dismiss = remember { Animatable(0f) }
                 LaunchedEffect(player.current?.id) { dismiss.snapTo(0f) }
                 val dismissDistance = with(density) { 56.dp.toPx() }
 
-                if (player.isMusicMode || MiniPlayerSettings.useLiquidMiniPlayer) {
+                if (player.isMusicMode || LiquidMiniPlayerPref.enabled) {
                     LiquidMiniPlayer(
                         player,
                         onExpand = { player.expanded = true },
@@ -1133,7 +1238,7 @@ private fun LiquidDownloadProgressPill(
 private fun QueueMessage(player: PlayerState, modifier: Modifier) {
     val message = player.actionMessage ?: return
     LaunchedEffect(message) {
-        kotlinx.coroutines.delay(2_000)
+        delay(2_000)
         player.actionMessage = null
     }
     val c = MaterialTheme.colorScheme
