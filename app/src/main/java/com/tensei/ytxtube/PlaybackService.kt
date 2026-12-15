@@ -4,36 +4,37 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.util.Log
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.dash.manifest.AdaptationSet
 import androidx.media3.exoplayer.dash.manifest.DashManifest
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import androidx.media3.exoplayer.dash.manifest.Period
-import androidx.media3.exoplayer.hls.HlsMediaSource
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
-import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
@@ -42,6 +43,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.YoutubeProgressiveDashManifestCreator
 import org.schabi.newpipe.extractor.stream.Stream
+import org.schabi.newpipe.extractor.stream.StreamType
 import java.io.ByteArrayInputStream
 import java.util.concurrent.Executors
 
@@ -169,6 +171,10 @@ class PlaybackService : MediaSessionService() {
                         .build()
                 } else {
                     val info = StreamCache.getOrLoad(item.mediaId)
+                    val isLive = info.streamType == StreamType.LIVE_STREAM || info.streamType == StreamType.AUDIO_LIVE_STREAM
+                    if (isLive && LiveHlsResolver.peek(item.mediaId).isNullOrBlank()) {
+                        LiveHlsResolver.resolve(item.mediaId, info)
+                    }
                     Net.prewarmMediaConnection()
                     item.buildUpon()
                         .setUri(YouTube.watchUrl(item.mediaId))
@@ -205,11 +211,12 @@ private class StreamRecoverer(
     private var lastPositionMs = 0L
 
     override fun onPlayerError(error: PlaybackException) {
-        if (error.errorCode != PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) return
         val item = player.currentMediaItem ?: return
-
         if (item.localConfiguration?.uri?.scheme == "file") return
         val id = item.mediaId
+        val isLiveStream = !LiveHlsResolver.peek(id).isNullOrBlank()
+        if (!isLiveStream && error.errorCode != PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) return
+
         val position = player.currentPosition
         if (id == lastId && position < lastPositionMs + PROGRESS_MS) {
             Log.w("YTXTube", "stream refused again for $id at ${position / 1000}s; giving up")
@@ -217,7 +224,7 @@ private class StreamRecoverer(
         }
         lastId = id
         lastPositionMs = position
-        Log.i("YTXTube", "stream refused for $id; re-extracting and resuming at ${position / 1000}s")
+        Log.i("YTXTube", "stream error for $id; re-extracting and resuming")
         StreamRecovery.failed = null
         StreamRecovery.recovering = id
         StreamCache.invalidate(id)
@@ -228,7 +235,7 @@ private class StreamRecoverer(
 
                 if (player.currentMediaItem?.mediaId != id || player.playerError == null) return@post
                 result
-                    .onSuccess { resume(item, position) }
+                    .onSuccess { resume(item, if (isLiveStream) C.TIME_UNSET else position) }
                     .onFailure {
                         Log.w("YTXTube", "re-extracting $id failed", it)
                         StreamRecovery.failed = id to YouTube.friendlyError(it)
@@ -241,7 +248,11 @@ private class StreamRecoverer(
         val index = player.currentMediaItemIndex
         player.addMediaSource(index + 1, sources.createMediaSource(item))
         player.removeMediaItem(index)
-        player.seekTo(index, positionMs)
+        if (positionMs == C.TIME_UNSET) {
+            player.seekToDefaultPosition(index)
+        } else {
+            player.seekTo(index, positionMs)
+        }
         player.prepare()
     }
 
@@ -417,8 +428,16 @@ private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
 
 @OptIn(UnstableApi::class)
 private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory {
-    // Share disk MediaCache with Shorts so init segments, seeks, and replays hit local storage
+    // Share disk MediaCache with Shorts so VOD init segments, seeks, and replays hit local storage
     private val dataSourceFactory: DataSource.Factory = MediaCache.dataSourceFactory(context)
+
+    // Uncached HTTP DataSource specifically for Live HLS (.m3u8) manifests & live segments
+    private val liveDataSourceFactory: DataSource.Factory = DefaultHttpDataSource.Factory()
+        .setUserAgent(Net.USER_AGENT)
+        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(15_000)
+        .setReadTimeoutMs(15_000)
+
     private val fallback = DefaultMediaSourceFactory(dataSourceFactory)
 
     override fun setDrmSessionManagerProvider(provider: DrmSessionManagerProvider): MediaSource.Factory =
@@ -432,34 +451,46 @@ private class YouTubeMediaSourceFactory(context: Context) : MediaSource.Factory 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource =
         buildSource(mediaItem)
 
+    private fun buildLiveHlsSource(hlsUrl: String, mediaItem: MediaItem): MediaSource {
+        val liveItem = MediaItem.Builder()
+            .setUri(hlsUrl)
+            .setMediaId(mediaItem.mediaId)
+            .setMediaMetadata(mediaItem.mediaMetadata)
+            .setLiveConfiguration(
+                MediaItem.LiveConfiguration.Builder()
+                    .setTargetOffsetMs(6_000L)
+                    .build(),
+            )
+            .build()
+        return HlsMediaSource.Factory(liveDataSourceFactory)
+            .setAllowChunklessPreparation(true)
+            .createMediaSource(liveItem)
+    }
+
     private fun buildSource(mediaItem: MediaItem): MediaSource {
         if (mediaItem.localConfiguration?.uri?.scheme == "file") {
             return fallback.createMediaSource(mediaItem)
         }
-        val info = StreamCache.get(mediaItem.mediaId) ?: return fallback.createMediaSource(mediaItem)
-        val isLive = info.streamType == org.schabi.newpipe.extractor.stream.StreamType.LIVE_STREAM
-        val hlsUrl = info.hlsUrl?.ifBlank { null }
-        if (isLive && !hlsUrl.isNullOrBlank()) {
-            Log.i("YTXTube", "media source ${mediaItem.mediaId}: playing live HLS stream from $hlsUrl")
-            return HlsMediaSource.Factory(dataSourceFactory).createMediaSource(
-                MediaItem.Builder()
-                    .setUri(hlsUrl)
-                    .setMediaId(mediaItem.mediaId)
-                    .setMediaMetadata(mediaItem.mediaMetadata)
-                    .build(),
-            )
+        val info = StreamCache.get(mediaItem.mediaId)
+        val cachedHls = LiveHlsResolver.peek(mediaItem.mediaId)
+        if (info == null) {
+            if (!cachedHls.isNullOrBlank()) {
+                return buildLiveHlsSource(cachedHls, mediaItem)
+            }
+            return fallback.createMediaSource(mediaItem)
         }
-        val picked = StreamSelection.pick(info)
 
+        val isLive = info.streamType == StreamType.LIVE_STREAM || info.streamType == StreamType.AUDIO_LIVE_STREAM
+        val hlsUrl = cachedHls ?: info.hlsUrl?.ifBlank { null }
+        if (isLive && !hlsUrl.isNullOrBlank()) {
+            Log.i("YTXTube", "media source ${mediaItem.mediaId}: playing live HLS stream")
+            return buildLiveHlsSource(hlsUrl, mediaItem)
+        }
+
+        val picked = StreamSelection.pick(info)
         if (picked.video == null && picked.muxed == null && !hlsUrl.isNullOrBlank()) {
-            Log.i("YTXTube", "media source ${mediaItem.mediaId}: no progressive streams, falling back to HLS")
-            return HlsMediaSource.Factory(dataSourceFactory).createMediaSource(
-                MediaItem.Builder()
-                    .setUri(hlsUrl)
-                    .setMediaId(mediaItem.mediaId)
-                    .setMediaMetadata(mediaItem.mediaMetadata)
-                    .build(),
-            )
+            Log.i("YTXTube", "media source ${mediaItem.mediaId}: no progressive streams, playing HLS")
+            return buildLiveHlsSource(hlsUrl, mediaItem)
         }
 
         if (QualityPreference.height == null && picked.audio != null) {
