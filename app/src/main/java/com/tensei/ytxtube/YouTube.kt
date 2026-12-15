@@ -249,7 +249,7 @@ object YouTube {
         if (next == null) {
             val info = KioskInfo.getInfo(service, extractor.url)
             items = info.relatedItems.filterIsInstance<StreamInfoItem>()
-            nextPage = if (info.hasNextPage()) info.nextPage.url else null
+            nextPage = if (info.hasNextPage()) info.nextPage?.url else null
         } else {
             val more = KioskInfo.getMoreItems(service, extractor.url, Page(next))
             items = more.items.filterIsInstance<StreamInfoItem>()
@@ -270,8 +270,9 @@ object YouTube {
                         .filterIsInstance<StreamInfoItem>()
                         .mapNotNull { it.toVideoItem() }
                         .filter { it.isLive }
-                    val nextUrl = info.nextPage?.url
-                    val next = if (info.hasNextPage() && vids.isNotEmpty() && !nextUrl.isNullOrBlank()) "kiosk_live::$nextUrl" else null
+                    val next = info.nextPage?.url
+                        ?.takeIf { info.hasNextPage() && vids.isNotEmpty() && it.isNotBlank() }
+                        ?.let { "kiosk_live::$it" }
                     FeedPage(vids, next)
                 } else {
                     val rawUrl = pageUrl.removePrefix("kiosk_live::")
@@ -280,8 +281,9 @@ object YouTube {
                         .filterIsInstance<StreamInfoItem>()
                         .mapNotNull { it.toVideoItem() }
                         .filter { it.isLive }
-                    val nextUrl = more.nextPage?.url
-                    val next = if (more.hasNextPage() && vids.isNotEmpty() && !nextUrl.isNullOrBlank()) "kiosk_live::$nextUrl" else null
+                    val next = more.nextPage?.url
+                        ?.takeIf { more.hasNextPage() && vids.isNotEmpty() && it.isNotBlank() }
+                        ?.let { "kiosk_live::$it" }
                     FeedPage(vids, next)
                 }
             }.getOrNull()
