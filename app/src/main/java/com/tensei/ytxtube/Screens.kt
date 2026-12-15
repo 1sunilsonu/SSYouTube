@@ -2,7 +2,9 @@ package com.tensei.ytxtube
 
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -79,20 +81,37 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
+private fun isDarkScreensTheme(): Boolean =
+    isSystemInDarkTheme() || ThemeSettings.mode == "dark" || ThemeSettings.mode == "amoled"
+
+@Composable
 private fun AnonHomeBanner(onSignIn: () -> Unit, onSearch: () -> Unit) {
     val c = MaterialTheme.colorScheme
+    val dark = isDarkScreensTheme()
+    val shape = RoundedCornerShape(16.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(c.surfaceContainerLow)
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .clip(shape)
+            .background(if (dark) Color(0xFF171C26) else c.surfaceContainerLow)
+            .border(1.dp, c.onSurface.copy(alpha = if (dark) 0.12f else 0.06f), shape)
             .clickable(onClick = onSignIn)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(Icons.Rounded.AccountCircle, contentDescription = null, tint = c.onSurfaceVariant, modifier = Modifier.size(32.dp))
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(c.primary.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.AccountCircle, contentDescription = null, tint = c.primary, modifier = Modifier.size(24.dp))
+        }
         Column(Modifier.weight(1f)) {
-            Text("Sign in for recommendations", fontWeight = FontWeight.Medium, fontSize = 14.sp)
+            Text("Sign in for recommendations", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = c.onSurface)
             Text("Showing popular videos · Tap to personalise", color = c.onSurfaceVariant, fontSize = 12.sp)
         }
     }
@@ -122,18 +141,34 @@ fun HomeFilterChips(
 ) {
     val entries = HomeFilter.entries
     val selectedIndex = entries.indexOf(selected).coerceAtLeast(0)
-    LiquidGlassSliderTabs(
-        options = entries.map { it.label },
-        selectedIndex = selectedIndex,
-        onSelect = { idx -> entries.getOrNull(idx)?.let(onSelect) },
-        backdrop = LocalGlassBackdrop.current,
+    val dark = isDarkScreensTheme()
+    val pillShape = CircleShape
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        height = 38.dp,
-        fontSize = 11.5.sp,
-        accentSelectedText = true,
-    )
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .then(
+                if (dark) {
+                    Modifier
+                        .clip(pillShape)
+                        .background(Color(0xFF191F2C).copy(alpha = 0.90f))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), pillShape)
+                } else {
+                    Modifier
+                }
+            ),
+    ) {
+        LiquidGlassSliderTabs(
+            options = entries.map { it.label },
+            selectedIndex = selectedIndex,
+            onSelect = { idx -> entries.getOrNull(idx)?.let(onSelect) },
+            backdrop = LocalGlassBackdrop.current,
+            modifier = Modifier.fillMaxWidth(),
+            height = 38.dp,
+            fontSize = 11.5.sp,
+            accentSelectedText = true,
+        )
+    }
 }
 
 @Composable
@@ -236,18 +271,34 @@ fun SubFilterChips(
 ) {
     val entries = SubFilter.entries
     val selectedIndex = entries.indexOf(selected).coerceAtLeast(0)
-    LiquidGlassSliderTabs(
-        options = entries.map { it.label },
-        selectedIndex = selectedIndex,
-        onSelect = { idx -> entries.getOrNull(idx)?.let(onSelect) },
-        backdrop = LocalGlassBackdrop.current,
+    val dark = isDarkScreensTheme()
+    val pillShape = CircleShape
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        height = 38.dp,
-        fontSize = 12.5.sp,
-        accentSelectedText = true,
-    )
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .then(
+                if (dark) {
+                    Modifier
+                        .clip(pillShape)
+                        .background(Color(0xFF191F2C).copy(alpha = 0.90f))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), pillShape)
+                } else {
+                    Modifier
+                }
+            ),
+    ) {
+        LiquidGlassSliderTabs(
+            options = entries.map { it.label },
+            selectedIndex = selectedIndex,
+            onSelect = { idx -> entries.getOrNull(idx)?.let(onSelect) },
+            backdrop = LocalGlassBackdrop.current,
+            modifier = Modifier.fillMaxWidth(),
+            height = 38.dp,
+            fontSize = 12.5.sp,
+            accentSelectedText = true,
+        )
+    }
 }
 
 @Composable
@@ -997,22 +1048,38 @@ fun SearchScreen(
                     if (!draft && state.submitted.isNotEmpty()) {
                         val filters = YouTube.SearchFilter.entries
                         val selectedIndex = filters.indexOf(state.filter).coerceAtLeast(0)
-                        LiquidGlassSliderTabs(
-                            options = filters.map { it.label },
-                            selectedIndex = selectedIndex,
-                            onSelect = { idx ->
-                                filters.getOrNull(idx)?.let { picked ->
-                                    state.selectFilter(picked)
-                                }
-                            },
-                            backdrop = LocalGlassBackdrop.current,
+                        val dark = isDarkScreensTheme()
+                        val pillShape = CircleShape
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                            height = 38.dp,
-                            fontSize = 11.5.sp,
-                            accentSelectedText = true,
-                        )
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .then(
+                                    if (dark) {
+                                        Modifier
+                                            .clip(pillShape)
+                                            .background(Color(0xFF191F2C).copy(alpha = 0.90f))
+                                            .border(1.dp, Color.White.copy(alpha = 0.14f), pillShape)
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                        ) {
+                            LiquidGlassSliderTabs(
+                                options = filters.map { it.label },
+                                selectedIndex = selectedIndex,
+                                onSelect = { idx ->
+                                    filters.getOrNull(idx)?.let { picked ->
+                                        state.selectFilter(picked)
+                                    }
+                                },
+                                backdrop = LocalGlassBackdrop.current,
+                                modifier = Modifier.fillMaxWidth(),
+                                height = 38.dp,
+                                fontSize = 11.5.sp,
+                                accentSelectedText = true,
+                            )
+                        }
                     }
                 }
             },
