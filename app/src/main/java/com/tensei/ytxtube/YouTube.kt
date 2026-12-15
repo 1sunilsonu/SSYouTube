@@ -9,6 +9,10 @@ import androidx.compose.runtime.setValue
 import androidx.core.text.HtmlCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import org.schabi.newpipe.extractor.Image
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.Page
@@ -146,6 +150,92 @@ data class Comment(
 
 @Immutable
 data class CommentsPage(val comments: List<Comment>, val total: Int, val disabled: Boolean, val next: String?)
+
+object LiveHlsResolver {
+    private val cache = ConcurrentHashMap<String, String>()
+
+    fun peek(videoId: String): String? = cache[videoId]
+
+    fun put(videoId: String, hlsUrl: String) {
+        if (videoId.isNotBlank() && hlsUrl.isNotBlank()) {
+            cache[videoId] = hlsUrl
+        }
+    }
+
+    fun invalidate(videoId: String) {
+        cache.remove(videoId)
+    }
+
+    fun resolve(videoId: String, info: StreamInfo? = null): String? {
+        info?.hlsUrl?.takeIf { it.isNotBlank() }?.let {
+            cache[videoId] = it
+            return it
+        }
+        cache[videoId]?.let { return it }
+
+        val fetched = fetchHlsFromPlayerApi(videoId, useIos = true)
+            ?: fetchHlsFromPlayerApi(videoId, useIos = false)
+        if (!fetched.isNullOrBlank()) {
+            cache[videoId] = fetched
+        }
+        return fetched
+    }
+
+    private fun fetchHlsFromPlayerApi(videoId: String, useIos: Boolean): String? = runCatching {
+        val client = if (useIos) {
+            JSONObject()
+                .put("clientName", "IOS")
+                .put("clientVersion", "19.45.4")
+                .put("deviceMake", "Apple")
+                .put("deviceModel", "iPhone16,2")
+                .put("osName", "iPhone")
+                .put("osVersion", "18.1.0")
+                .put("hl", "en")
+                .put("gl", "IN")
+        } else {
+            JSONObject()
+                .put("clientName", "WEB")
+                .put("clientVersion", Account.clientVersion())
+                .put("hl", "en")
+                .put("gl", "IN")
+                .apply {
+                    Account.visitorData()?.takeIf { it.isNotBlank() }?.let { put("visitorData", it) }
+                }
+        }
+
+        val body = JSONObject()
+            .put("videoId", videoId)
+            .put("contentCheckOk", true)
+            .put("racyCheckOk", true)
+            .put("context", JSONObject().put("client", client))
+
+        val req = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .header(
+                "User-Agent",
+                if (useIos) "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)"
+                else Net.USER_AGENT,
+            )
+            .header("X-Youtube-Client-Name", if (useIos) "5" else "1")
+            .header("X-Youtube-Client-Version", if (useIos) "19.45.4" else Account.clientVersion())
+            .apply {
+                if (!useIos && Account.signedIn) {
+                    header("Cookie", Account.cookieHeader())
+                    Account.authorization()?.let { header("Authorization", it) }
+                }
+            }
+            .build()
+
+        Net.client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            val json = JSONObject(resp.body?.string().orEmpty())
+            json.optJSONObject("streamingData")
+                ?.optString("hlsManifestUrl")
+                ?.takeIf { it.isNotBlank() }
+        }
+    }.getOrNull()
+}
 
 object YouTube {
     private val service get() = ServiceList.YouTube
@@ -334,10 +424,16 @@ object YouTube {
         HdrFormats.prefetch(id)
         val info = StreamCache.getOrLoad(id)
         HdrFormats.install(id, info)
+        val isLive = info.streamType == StreamType.LIVE_STREAM ||
+            info.streamType == StreamType.AUDIO_LIVE_STREAM ||
+            !LiveHlsResolver.peek(id).isNullOrBlank() ||
+            !info.hlsUrl.isNullOrBlank()
+        if (isLive && LiveHlsResolver.peek(id).isNullOrBlank()) {
+            LiveHlsResolver.resolve(id, info)
+        }
         val picked = StreamSelection.pick(info)
         val fpsMap = StreamSelection.fpsByHeight(info)
         val pickedFpsTag = picked.playedFps?.takeIf { it > 30 }?.toString().orEmpty()
-        val isLive = info.streamType == StreamType.LIVE_STREAM
         VideoDetails(
             item = VideoItem(
                 id = id,
@@ -367,7 +463,8 @@ object YouTube {
             hdrQualities = StreamSelection.hdrHeights(info),
             fpsByHeight = fpsMap,
             aspect = (if (picked.usesSeparate) picked.video else picked.muxed)
-                ?.takeIf { it.width > 0 && it.height > 0 }?.let { it.width.toFloat() / it.height },
+                ?.takeIf { it.width > 0 && it.height > 0 }?.let { it.width.toFloat() / it.height }
+                ?: if (isLive) 16f / 9f else null,
         )
     }
 
@@ -468,9 +565,9 @@ object YouTube {
     }
 
     private fun StreamInfoItem.toVideoItem(): VideoItem? {
-        if (streamType != StreamType.VIDEO_STREAM && streamType != StreamType.LIVE_STREAM) return null
+        if (streamType != StreamType.VIDEO_STREAM && streamType != StreamType.LIVE_STREAM && streamType != StreamType.AUDIO_LIVE_STREAM) return null
         val id = runCatching { service.streamLHFactory.getId(url) }.getOrNull() ?: return null
-        val live = streamType == StreamType.LIVE_STREAM
+        val live = streamType == StreamType.LIVE_STREAM || streamType == StreamType.AUDIO_LIVE_STREAM
         return VideoItem(
             id = id,
             title = name,
@@ -534,7 +631,10 @@ object StreamCache {
     private class Entry(val info: StreamInfo, val loadedAt: Long)
     private val entries = ConcurrentHashMap<String, Entry>()
 
-    fun invalidate(id: String) { entries.remove(id) }
+    fun invalidate(id: String) {
+        entries.remove(id)
+        LiveHlsResolver.invalidate(id)
+    }
 
     fun invalidateAll() = entries.clear()
 
@@ -579,7 +679,15 @@ object StreamCache {
     private fun fetchAndCache(id: String, speculative: Boolean): StreamInfo {
         return StreamInfo.getInfo(ServiceList.YouTube, YouTube.watchUrl(id)).also {
             entries[id] = Entry(it, System.currentTimeMillis())
-            Net.noteMediaHost(StreamSelection.pick(it).let { p -> (p.video ?: p.muxed)?.content })
+            val isLive = it.streamType == StreamType.LIVE_STREAM || it.streamType == StreamType.AUDIO_LIVE_STREAM
+            val existingHls = it.hlsUrl?.ifBlank { null }
+            if (existingHls != null) {
+                LiveHlsResolver.put(id, existingHls)
+            } else if (isLive || (it.videoOnlyStreams.isEmpty() && it.videoStreams.isEmpty())) {
+                LiveHlsResolver.resolve(id, it)
+            }
+            val picked = StreamSelection.pick(it)
+            Net.noteMediaHost((picked.video ?: picked.muxed)?.content ?: picked.hlsUrl)
             SessionWarmup.markWarm()
             if (!speculative) {
                 CaptionTracks.put(id, CaptionTracks.fromStreamInfo(it))
@@ -834,7 +942,8 @@ object StreamSelection {
     }
 
     fun pick(info: StreamInfo): Picked {
-        val hls = info.hlsUrl?.ifBlank { null }
+        val hls = LiveHlsResolver.peek(info.id)
+            ?: info.hlsUrl?.ifBlank { null }?.also { LiveHlsResolver.put(info.id, it) }
 
         fun formatRank(format: MediaFormat?) = when (format) {
             MediaFormat.MPEG_4 -> 0
@@ -1082,7 +1191,9 @@ object StreamSelection {
         if (muxed.isNotEmpty()) {
             return muxed.distinct().sortedDescending()
         }
-        if (info.streamType == StreamType.LIVE_STREAM || !info.hlsUrl.isNullOrBlank()) {
+        if (info.streamType == StreamType.LIVE_STREAM || info.streamType == StreamType.AUDIO_LIVE_STREAM ||
+            !LiveHlsResolver.peek(info.id).isNullOrBlank() || !info.hlsUrl.isNullOrBlank()
+        ) {
             return listOf(1080, 720, 480, 360, 240, 144)
         }
         return emptyList()
