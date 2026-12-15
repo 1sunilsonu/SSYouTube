@@ -21,8 +21,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -33,6 +38,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -74,6 +80,7 @@ import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
@@ -104,7 +111,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -124,7 +134,9 @@ import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -1374,17 +1386,71 @@ internal fun parseYouTubeLink(text: String): YouTubeLinkTarget? {
 @Composable
 private fun SunilSonuLiquidGlassSplash() {
     val context = LocalContext.current
-    var visible by remember { mutableStateOf(true) }
-    val logoScale = remember { Animatable(0.45f) }
-    val logoAlpha = remember { Animatable(0f) }
-    val textAlpha = remember { Animatable(0f) }
-    val textOffsetY = remember { Animatable(24f) }
+    val scope = rememberCoroutineScope()
+    var mounted by remember { mutableStateOf(true) }
+    if (!mounted) return
+
+    val overlayAlpha = remember { Animatable(1f) }
+    val portalScale = remember { Animatable(1f) }
+    val cardScale = remember { Animatable(0.76f) }
+    val cardAlpha = remember { Animatable(0f) }
+    val cardTiltX = remember { Animatable(14f) }
+    val logoScale = remember { Animatable(0.35f) }
+    val sonarRadius = remember { Animatable(0.45f) }
+    val sonarAlpha = remember { Animatable(0.85f) }
+    val welcomeAlpha = remember { Animatable(0f) }
+    val welcomeOffsetY = remember { Animatable(14f) }
+    val nameAlpha = remember { Animatable(0f) }
+    val nameOffsetY = remember { Animatable(22f) }
+    val dividerProgress = remember { Animatable(0f) }
+    val brandAlpha = remember { Animatable(0f) }
+    val brandScale = remember { Animatable(0.82f) }
+    val pillAlpha = remember { Animatable(0f) }
+    val pillOffsetY = remember { Animatable(14f) }
+
+    val infinite = rememberInfiniteTransition(label = "splash_ambient")
+    val ringRotation by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "halo_rotation",
+    )
+    val shimmerShift by infinite.animateFloat(
+        initialValue = -1.2f,
+        targetValue = 2.2f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "glass_shimmer",
+    )
+    val orbPhase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 6.283185f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "orb_phase",
+    )
+    val eqPulse by infinite.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "eq_pulse",
+    )
 
     val appIconBitmap = remember {
         runCatching {
             val drawable = context.packageManager.getApplicationIcon(context.applicationInfo)
-            val w = drawable.intrinsicWidth.coerceAtLeast(192)
-            val h = drawable.intrinsicHeight.coerceAtLeast(192)
+            val w = drawable.intrinsicWidth.coerceAtLeast(224)
+            val h = drawable.intrinsicHeight.coerceAtLeast(224)
             val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
             val canvas = android.graphics.Canvas(bmp)
             drawable.setBounds(0, 0, canvas.width, canvas.height)
@@ -1393,10 +1459,36 @@ private fun SunilSonuLiquidGlassSplash() {
         }.getOrNull()
     }
 
-    LaunchedEffect(Unit) {
+    suspend fun dismissSmoothly() {
         launch {
-            logoAlpha.animateTo(1f, animationSpec = tween(320))
+            portalScale.animateTo(1.13f, tween(420, easing = FastOutSlowInEasing))
         }
+        overlayAlpha.animateTo(0f, tween(380, easing = FastOutSlowInEasing))
+        mounted = false
+    }
+
+    LaunchedEffect(Unit) {
+        launch { cardAlpha.animateTo(1f, tween(340, easing = FastOutSlowInEasing)) }
+        launch {
+            cardScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.72f,
+                    stiffness = Spring.StiffnessLow,
+                ),
+            )
+        }
+        launch {
+            cardTiltX.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = 0.78f,
+                    stiffness = Spring.StiffnessLow,
+                ),
+            )
+        }
+
+        delay(110)
         launch {
             logoScale.animateTo(
                 targetValue = 1f,
@@ -1406,132 +1498,373 @@ private fun SunilSonuLiquidGlassSplash() {
                 ),
             )
         }
+        launch { sonarRadius.animateTo(1.65f, tween(950, easing = FastOutSlowInEasing)) }
+        launch { sonarAlpha.animateTo(0f, tween(950, easing = FastOutSlowInEasing)) }
+
         delay(220)
+        launch { welcomeAlpha.animateTo(1f, tween(320, easing = FastOutSlowInEasing)) }
+        launch { welcomeOffsetY.animateTo(0f, tween(340, easing = FastOutSlowInEasing)) }
+
+        delay(140)
+        launch { nameAlpha.animateTo(1f, tween(380, easing = FastOutSlowInEasing)) }
         launch {
-            textAlpha.animateTo(1f, animationSpec = tween(420, easing = FastOutSlowInEasing))
+            nameOffsetY.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessMediumLow),
+            )
         }
+
+        delay(160)
+        launch { dividerProgress.animateTo(1f, tween(420, easing = FastOutSlowInEasing)) }
+
+        delay(120)
+        launch { brandAlpha.animateTo(1f, tween(340, easing = FastOutSlowInEasing)) }
         launch {
-            textOffsetY.animateTo(0f, animationSpec = tween(420, easing = FastOutSlowInEasing))
+            brandScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMediumLow),
+            )
         }
-        delay(1350)
-        visible = false
+
+        delay(140)
+        launch { pillAlpha.animateTo(1f, tween(340, easing = FastOutSlowInEasing)) }
+        launch { pillOffsetY.animateTo(0f, tween(340, easing = FastOutSlowInEasing)) }
+
+        delay(1050)
+        dismissSmoothly()
     }
 
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(120)),
-        exit = fadeOut(tween(360)),
+    val royalGold = Color(0xFFFFD166)
+    val warmGold = Color(0xFFD4AF37)
+    val crimsonRed = Color(0xFFFF1E42)
+    val deepRuby = Color(0xFF8E0E24)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                alpha = overlayAlpha.value
+                scaleX = portalScale.value
+                scaleY = portalScale.value
+            }
+            .background(Color(0xFF05060A))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {
+                scope.launch { dismissSmoothly() }
+            },
+        contentAlignment = Alignment.Center,
     ) {
-        val primary = MaterialTheme.colorScheme.primary
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val cx = w * 0.5f
+            val cy = h * 0.46f
+
+            val goldOffsetX = cos(orbPhase) * (w * 0.22f)
+            val goldOffsetY = sin(orbPhase) * (h * 0.14f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        royalGold.copy(alpha = 0.22f),
+                        warmGold.copy(alpha = 0.08f),
+                        Color.Transparent,
+                    ),
+                    center = Offset(cx - w * 0.14f + goldOffsetX, cy - h * 0.12f + goldOffsetY),
+                    radius = w * 0.65f,
+                ),
+                radius = w * 0.65f,
+                center = Offset(cx - w * 0.14f + goldOffsetX, cy - h * 0.12f + goldOffsetY),
+            )
+
+            val redOffsetX = sin(orbPhase * 0.9f) * (w * 0.24f)
+            val redOffsetY = cos(orbPhase * 0.9f) * (h * 0.15f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        crimsonRed.copy(alpha = 0.28f),
+                        deepRuby.copy(alpha = 0.12f),
+                        Color.Transparent,
+                    ),
+                    center = Offset(cx + w * 0.16f + redOffsetX, cy + h * 0.14f + redOffsetY),
+                    radius = w * 0.72f,
+                ),
+                radius = w * 0.72f,
+                center = Offset(cx + w * 0.16f + redOffsetX, cy + h * 0.14f + redOffsetY),
+            )
+
+            val particleSeeds = listOf(
+                0.15f to 0.22f, 0.82f to 0.18f, 0.24f to 0.76f,
+                0.78f to 0.72f, 0.12f to 0.52f, 0.88f to 0.48f,
+                0.42f to 0.16f, 0.60f to 0.84f, 0.34f to 0.30f, 0.68f to 0.66f,
+            )
+            particleSeeds.forEachIndexed { idx, (px, py) ->
+                val drift = ((orbPhase / 6.283185f) + idx * 0.17f) % 1f
+                val x = w * px + sin(orbPhase + idx) * 14.dp.toPx()
+                val y = h * ((py - drift * 0.18f + 1f) % 1f)
+                val pColor = if (idx % 2 == 0) royalGold else crimsonRed
+                val pAlpha = (sin(drift * 3.14159f) * 0.55f).coerceIn(0f, 0.55f)
+                drawCircle(
+                    color = pColor.copy(alpha = pAlpha),
+                    radius = if (idx % 3 == 0) 2.6.dp.toPx() else 1.7.dp.toPx(),
+                    center = Offset(x, y),
+                )
+            }
+        }
+
+        val glassShape = RoundedCornerShape(38.dp)
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xFF06070B))
+                .padding(horizontal = 28.dp)
+                .widthIn(min = 290.dp, max = 350.dp)
+                .graphicsLayer {
+                    scaleX = cardScale.value
+                    scaleY = cardScale.value
+                    alpha = cardAlpha.value
+                    rotationX = cardTiltX.value
+                    cameraDistance = 18f * density
+                }
+                .shadow(
+                    elevation = 32.dp,
+                    shape = glassShape,
+                    ambientColor = crimsonRed.copy(alpha = 0.32f),
+                    spotColor = royalGold.copy(alpha = 0.28f),
+                )
+                .clip(glassShape)
                 .background(
-                    Brush.radialGradient(
+                    Brush.verticalGradient(
                         colors = listOf(
-                            primary.copy(alpha = 0.34f),
-                            Color(0xFF0C0E17),
-                            Color(0xFF06070B),
+                            Color(0xFF1A151C).copy(alpha = 0.86f),
+                            Color(0xFF110D13).copy(alpha = 0.90f),
+                            Color(0xFF1E0B12).copy(alpha = 0.88f),
                         )
                     )
+                )
+                .border(
+                    width = 1.5.dp,
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            royalGold.copy(alpha = 0.72f),
+                            Color.White.copy(alpha = 0.42f),
+                            crimsonRed.copy(alpha = 0.78f),
+                        )
+                    ),
+                    shape = glassShape,
                 ),
-            contentAlignment = Alignment.Center,
         ) {
-            val glassShape = RoundedCornerShape(34.dp)
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val bandStart = size.width * shimmerShift
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = 0.09f),
+                            royalGold.copy(alpha = 0.07f),
+                            Color.Transparent,
+                        ),
+                        start = Offset(bandStart - size.width * 0.45f, 0f),
+                        end = Offset(bandStart + size.width * 0.45f, size.height),
+                    )
+                )
+            }
+
             Column(
                 modifier = Modifier
-                    .padding(horizontal = 32.dp)
-                    .widthIn(min = 270.dp, max = 330.dp)
-                    .shadow(28.dp, glassShape)
-                    .clip(glassShape)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.22f),
-                                primary.copy(alpha = 0.14f),
-                                Color.White.copy(alpha = 0.07f),
-                            )
-                        )
-                    )
-                    .border(
-                        width = 1.4.dp,
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.72f),
-                                primary.copy(alpha = 0.50f),
-                                Color.White.copy(alpha = 0.22f),
-                            )
-                        ),
-                        shape = glassShape,
-                    )
-                    .padding(horizontal = 32.dp, vertical = 36.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 28.dp, vertical = 38.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
                 Box(
-                    modifier = Modifier
-                        .size(92.dp)
-                        .graphicsLayer {
-                            scaleX = logoScale.value
-                            scaleY = logoScale.value
-                            alpha = logoAlpha.value
-                        }
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    Color.White.copy(alpha = 0.28f),
-                                    primary.copy(alpha = 0.24f),
-                                )
-                            )
-                        )
-                        .border(1.5.dp, Color.White.copy(alpha = 0.62f), CircleShape)
-                        .padding(12.dp),
+                    modifier = Modifier.size(124.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (appIconBitmap != null) {
-                        Image(
-                            bitmap = appIconBitmap,
-                            contentDescription = "Sunil Sonu YouTube",
-                            modifier = Modifier.fillMaxSize().clip(CircleShape),
-                        )
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val baseR = size.minDimension * 0.39f
+
+                        if (sonarAlpha.value > 0.01f) {
+                            drawCircle(
+                                color = royalGold.copy(alpha = sonarAlpha.value * 0.55f),
+                                radius = baseR * sonarRadius.value,
+                                center = center,
+                                style = Stroke(width = 2.dp.toPx()),
+                            )
+                        }
+
+                        rotate(degrees = ringRotation, pivot = center) {
+                            drawCircle(
+                                brush = Brush.sweepGradient(
+                                    colors = listOf(
+                                        royalGold,
+                                        crimsonRed,
+                                        Color.White.copy(alpha = 0.92f),
+                                        warmGold,
+                                        crimsonRed,
+                                        royalGold,
+                                    ),
+                                    center = center,
+                                ),
+                                radius = size.minDimension * 0.455f,
+                                center = center,
+                                style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(96.dp)
+                            .graphicsLayer {
+                                scaleX = logoScale.value
+                                scaleY = logoScale.value
+                            }
+                            .clip(CircleShape)
+                            .background(Color(0xFF141114))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.65f), CircleShape)
+                            .padding(6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (appIconBitmap != null) {
+                            Image(
+                                bitmap = appIconBitmap,
+                                contentDescription = "Sunil Sonu SSYouTube",
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape),
+                            )
+                        }
                     }
                 }
 
                 Spacer(Modifier.height(22.dp))
 
-                Column(
+                Text(
+                    text = "WELCOME TO",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = royalGold.copy(alpha = 0.90f),
+                    letterSpacing = 3.6.sp,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier.graphicsLayer {
-                        alpha = textAlpha.value
-                        translationY = textOffsetY.value
+                        alpha = welcomeAlpha.value
+                        translationY = welcomeOffsetY.value
                     },
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                )
+
+                Spacer(Modifier.height(6.dp))
+
+                Text(
+                    text = "Sunil Sonu",
+                    fontFamily = RoundedHeavy,
+                    fontSize = 31.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    letterSpacing = 0.4.sp,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = nameAlpha.value
+                        translationY = nameOffsetY.value
+                    },
+                )
+
+                Spacer(Modifier.height(10.dp))
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.56f * dividerProgress.value.coerceAtLeast(0.01f))
+                        .height(2.5.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    royalGold,
+                                    crimsonRed,
+                                    Color.Transparent,
+                                )
+                            )
+                        ),
+                )
+
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.graphicsLayer {
+                        alpha = brandAlpha.value
+                        scaleX = brandScale.value
+                        scaleY = brandScale.value
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 30.dp, height = 21.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(Color(0xFFFF0033), Color(0xFFD90429))
+                                )
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Welcome to",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color.White.copy(alpha = 0.82f),
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Sunil Sonu",
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
-                        textAlign = TextAlign.Center,
-                        letterSpacing = 0.4.sp,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "YouTube",
-                        fontSize = 20.sp,
+                        text = "SSYouTube",
+                        fontFamily = RoundedHeavy,
+                        fontSize = 21.sp,
                         fontWeight = FontWeight.Bold,
-                        color = primary,
-                        textAlign = TextAlign.Center,
-                        letterSpacing = 1.2.sp,
+                        color = Color.White,
+                        letterSpacing = 0.6.sp,
+                    )
+                }
+
+                Spacer(Modifier.height(18.dp))
+
+                Row(
+                    modifier = Modifier
+                        .graphicsLayer {
+                            alpha = pillAlpha.value
+                            translationY = pillOffsetY.value
+                        }
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .border(1.dp, royalGold.copy(alpha = 0.35f), CircleShape)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        val bars = listOf(0.55f, 1.0f, 0.70f)
+                        bars.forEachIndexed { idx, base ->
+                            val h = (10f * (base * eqPulse + if (idx == 1) 0.25f else 0.15f)).coerceIn(4f, 12f)
+                            Box(
+                                modifier = Modifier
+                                    .width(2.5.dp)
+                                    .height(h.dp)
+                                    .clip(CircleShape)
+                                    .background(if (idx == 1) crimsonRed else royalGold),
+                            )
+                        }
+                    }
+                    Text(
+                        text = "4K HDR · AD-FREE",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White.copy(alpha = 0.82f),
+                        letterSpacing = 1.4.sp,
                     )
                 }
             }
