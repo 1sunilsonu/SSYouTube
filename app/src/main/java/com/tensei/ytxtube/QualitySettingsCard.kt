@@ -59,37 +59,37 @@ private fun Modifier.liquidDropletPill(
             1.0f to accent.copy(alpha = 0.36f),
         )
         selected -> Brush.verticalGradient(
-            0.0f to accent.copy(alpha = 0.48f),
-            0.55f to Color(0xFF141824).copy(alpha = 0.78f),
-            1.0f to accent.copy(alpha = 0.34f),
+            0.0f to accent.copy(alpha = 0.58f),
+            0.50f to Color(0xFF1D283A).copy(alpha = 0.88f),
+            1.0f to accent.copy(alpha = 0.46f),
         )
         isLight -> Brush.verticalGradient(
             0.0f to Color.White.copy(alpha = 0.94f),
-            0.48f to Color(0xFFF0F5FC).copy(alpha = 0.76f),
+            0.48f to Color(0xFFF0F5FC).copy(alpha = 0.78f),
             1.0f to Color.White.copy(alpha = 0.90f),
         )
         else -> Brush.verticalGradient(
-            0.0f to Color.White.copy(alpha = 0.28f),
-            0.50f to Color.White.copy(alpha = 0.10f),
-            1.0f to Color.White.copy(alpha = 0.20f),
+            0.0f to Color(0xFF34425C).copy(alpha = 0.70f),
+            0.50f to Color(0xFF1B2232).copy(alpha = 0.86f),
+            1.0f to Color(0xFF2D3A52).copy(alpha = 0.78f),
         )
     }
 
     val specular = Brush.radialGradient(
         colors = listOf(
-            Color.White.copy(alpha = if (isLight) 0.96f else 0.62f),
+            Color.White.copy(alpha = if (isLight) 0.96f else if (selected) 0.56f else 0.38f),
             Color.Transparent,
         ),
         center = Offset(size.width * 0.32f, size.height * 0.22f),
-        radius = minDim * 0.52f,
+        radius = minDim * 0.54f,
     )
 
     val rim = Brush.verticalGradient(
-        0.0f to Color.White.copy(alpha = if (isLight) 0.98f else 0.72f),
-        1.0f to Color.White.copy(alpha = if (isLight) 0.90f else 0.54f),
+        0.0f to Color.White.copy(alpha = if (isLight) 0.98f else if (selected) 0.78f else 0.52f),
+        1.0f to Color.White.copy(alpha = if (isLight) 0.90f else if (selected) 0.62f else 0.38f),
     )
 
-    val strokePx = if (selected) 1.6.dp.toPx() else 1.2.dp.toPx()
+    val strokePx = if (selected) 1.55.dp.toPx() else 1.2.dp.toPx()
     val insetPx = 3.dp.toPx()
 
     onDrawBehind {
@@ -97,7 +97,7 @@ private fun Modifier.liquidDropletPill(
         drawRoundRect(brush = specular, cornerRadius = corner)
         drawRoundRect(brush = rim, cornerRadius = corner, style = Stroke(width = strokePx))
         drawArc(
-            color = Color.White.copy(alpha = if (isLight) 0.92f else 0.70f),
+            color = Color.White.copy(alpha = if (isLight) 0.92f else if (selected) 0.76f else 0.54f),
             startAngle = 195f,
             sweepAngle = 105f,
             useCenter = false,
@@ -113,6 +113,7 @@ fun VideoAndShortsQualitySection(isLight: Boolean) {
     val context = LocalContext.current
     val view = LocalView.current
     val c = MaterialTheme.colorScheme
+    val isAmoled = ThemeSettings.mode == "amoled"
 
     val prefs = remember {
         context.getSharedPreferences("ssyoutube_quality_prefs", Context.MODE_PRIVATE)
@@ -140,23 +141,35 @@ fun VideoAndShortsQualitySection(isLight: Boolean) {
     }
 
     val cardShape = RoundedCornerShape(22.dp)
-    val cardFill = if (isLight) {
-        Brush.horizontalGradient(
-            0.0f to Color(0xFFBEE5F6).copy(alpha = 0.78f),
-            0.52f to Color(0xFFE7ECF7).copy(alpha = 0.80f),
-            1.0f to Color(0xFFF7D5E3).copy(alpha = 0.82f),
+    val cardFill = when {
+        isLight -> Brush.horizontalGradient(
+            0.0f to Color(0xFFBEE5F6).copy(alpha = 0.80f),
+            0.52f to Color(0xFFE7ECF7).copy(alpha = 0.82f),
+            1.0f to Color(0xFFF7D5E3).copy(alpha = 0.84f),
+        )
+        isAmoled -> Brush.horizontalGradient(
+            0.0f to Color(0xFF122133).copy(alpha = 0.92f),
+            0.52f to Color(0xFF141824).copy(alpha = 0.94f),
+            1.0f to Color(0xFF281421).copy(alpha = 0.92f),
+        )
+        else -> Brush.horizontalGradient(
+            0.0f to Color(0xFF1A2F46).copy(alpha = 0.88f),
+            0.52f to Color(0xFF1E2436).copy(alpha = 0.90f),
+            1.0f to Color(0xFF351D2E).copy(alpha = 0.88f),
+        )
+    }
+    val cardBorder = if (isLight) {
+        Brush.verticalGradient(
+            0.0f to Color.White.copy(alpha = 0.96f),
+            1.0f to Color.White.copy(alpha = 0.62f),
         )
     } else {
         Brush.horizontalGradient(
-            0.0f to Color(0xFF182838).copy(alpha = 0.78f),
-            0.52f to Color(0xFF1E2230).copy(alpha = 0.78f),
-            1.0f to Color(0xFF2F1D29).copy(alpha = 0.80f),
+            0.0f to Color(0xFF8ED8F8).copy(alpha = 0.36f),
+            0.50f to Color.White.copy(alpha = 0.24f),
+            1.0f to Color(0xFFF4A8C8).copy(alpha = 0.34f),
         )
     }
-    val cardBorder = Brush.verticalGradient(
-        0.0f to Color.White.copy(alpha = if (isLight) 0.96f else 0.34f),
-        1.0f to Color.White.copy(alpha = if (isLight) 0.62f else 0.12f),
-    )
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
@@ -171,12 +184,12 @@ fun VideoAndShortsQualitySection(isLight: Boolean) {
             modifier = Modifier
                 .fillMaxWidth()
                 .shadow(
-                    elevation = if (isLight) 4.dp else 6.dp,
+                    elevation = if (isLight) 4.dp else 7.dp,
                     shape = cardShape,
                 )
                 .clip(cardShape)
                 .background(cardFill)
-                .border(1.1.dp, cardBorder, cardShape)
+                .border(1.15.dp, cardBorder, cardShape)
                 .padding(horizontal = 14.dp, vertical = 13.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -233,7 +246,7 @@ private fun QualitySelectorBlock(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(c.onSurface.copy(alpha = 0.05f))
+            .background(if (isLight) Color.Black.copy(alpha = 0.045f) else Color.White.copy(alpha = 0.07f))
             .padding(horizontal = 10.dp, vertical = 9.dp),
     ) {
         Row(
@@ -251,7 +264,7 @@ private fun QualitySelectorBlock(
                 text = if (selectedHeight == 0) "Auto" else "${selectedHeight}p",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF1E9ED8),
+                color = if (isLight) Color(0xFF1E9ED8) else Color(0xFF56CCF2),
             )
         }
         Spacer(Modifier.height(8.dp))
@@ -277,7 +290,11 @@ private fun QualitySelectorBlock(
                         text = label,
                         fontSize = 11.5.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                        color = Color(0xFF12151C),
+                        color = when {
+                            isLight -> Color(0xFF12151C)
+                            isSelected -> Color.White
+                            else -> Color(0xFFE4ECF7)
+                        },
                     )
                 }
             }
