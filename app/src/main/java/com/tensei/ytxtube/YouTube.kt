@@ -256,8 +256,83 @@ object YouTube {
             nextPage = more.nextPage?.url
         }
 
-        val videos = items.mapNotNull { it.toVideoItem() }.filter { !it.isLive }
+        val videos = items.mapNotNull { it.toVideoItem() }
         FeedPage(videos, nextPage)
+    }
+
+    suspend fun liveFeed(pageUrl: String? = null): FeedPage = withContext(Dispatchers.IO) {
+        if (pageUrl == null || pageUrl.startsWith("kiosk_live::")) {
+            val kioskAttempt = runCatching {
+                val extractor = service.kioskList.getExtractorById("live", null)
+                if (pageUrl == null) {
+                    val info = KioskInfo.getInfo(service, extractor.url)
+                    val vids = info.relatedItems
+                        .filterIsInstance<StreamInfoItem>()
+                        .mapNotNull { it.toVideoItem() }
+                        .filter { it.isLive }
+                    val next = if (info.hasNextPage() && vids.isNotEmpty()) "kiosk_live::${info.nextPage.url}" else null
+                    FeedPage(vids, next)
+                } else {
+                    val rawUrl = pageUrl.removePrefix("kiosk_live::")
+                    val more = KioskInfo.getMoreItems(service, extractor.url, Page(rawUrl))
+                    val vids = more.items
+                        .filterIsInstance<StreamInfoItem>()
+                        .mapNotNull { it.toVideoItem() }
+                        .filter { it.isLive }
+                    val next = if (more.hasNextPage() && vids.isNotEmpty()) "kiosk_live::${more.nextPage.url}" else null
+                    FeedPage(vids, next)
+                }
+            }.getOrNull()
+
+            if (kioskAttempt != null && (kioskAttempt.videos.isNotEmpty() || pageUrl != null)) {
+                return@withContext kioskAttempt
+            }
+        }
+
+        val handler = service.searchQHFactory.fromQuery("live", listOf(YoutubeSearchQueryHandlerFactory.VIDEOS), "")
+        if (pageUrl.isNullOrBlank()) {
+            val info = SearchInfo.getInfo(service, handler)
+            val collected = info.relatedItems
+                .filterIsInstance<StreamInfoItem>()
+                .mapNotNull { it.toVideoItem() }
+                .filter { it.isLive }
+                .toMutableList()
+            var nextPage: Page? = if (info.hasNextPage()) info.nextPage else null
+
+            if (collected.size < 8 && nextPage != null) {
+                runCatching {
+                    val more = SearchInfo.getMoreItems(service, handler, nextPage)
+                    val seen = collected.mapTo(HashSet()) { it.id }
+                    more.items.filterIsInstance<StreamInfoItem>()
+                        .mapNotNull { it.toVideoItem() }
+                        .filter { it.isLive && seen.add(it.id) }
+                        .let { collected.addAll(it) }
+                    nextPage = if (more.hasNextPage()) more.nextPage else null
+                }
+            }
+
+            if (collected.isEmpty()) {
+                val fallbackHandler = service.searchQHFactory.fromQuery("live news india", listOf(YoutubeSearchQueryHandlerFactory.VIDEOS), "")
+                val fallbackInfo = SearchInfo.getInfo(service, fallbackHandler)
+                collected.addAll(
+                    fallbackInfo.relatedItems
+                        .filterIsInstance<StreamInfoItem>()
+                        .mapNotNull { it.toVideoItem() }
+                        .filter { it.isLive },
+                )
+            }
+
+            FeedPage(collected, stashSearchPage(nextPage))
+        } else {
+            val page = searchPages.remove(pageUrl) ?: Page(pageUrl)
+            val more = SearchInfo.getMoreItems(service, handler, page)
+            val items = more.items
+                .filterIsInstance<StreamInfoItem>()
+                .mapNotNull { it.toVideoItem() }
+                .filter { it.isLive }
+            val next = if (more.hasNextPage()) stashSearchPage(more.nextPage) else null
+            FeedPage(items, next)
+        }
     }
 
     suspend fun search(query: String): List<VideoItem> = withContext(Dispatchers.IO) {
