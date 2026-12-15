@@ -89,12 +89,13 @@ fun CollapsingHeaderLayout(
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val surfaceColor = c.surface
+    val dividerColor = c.onSurface.copy(alpha = 0.08f)
     val headerBg = remember(surfaceColor, GlassQuality.effectsSupported) {
         if (GlassQuality.effectsSupported) {
             Brush.verticalGradient(
-                0f to surfaceColor.copy(alpha = 0.95f),
-                0.62f to surfaceColor.copy(alpha = 0.76f),
-                1f to surfaceColor.copy(alpha = 0.0f),
+                0f to surfaceColor.copy(alpha = 0.99f),
+                0.78f to surfaceColor.copy(alpha = 0.95f),
+                1f to surfaceColor.copy(alpha = 0.86f),
             )
         } else {
             Brush.verticalGradient(listOf(surfaceColor, surfaceColor))
@@ -120,14 +121,22 @@ fun CollapsingHeaderLayout(
                 .fillMaxWidth()
                 .onSizeChanged { headerPx = it.height }
                 .graphicsLayer { translationY = offsetPx }
-                .background(headerBg),
+                .background(headerBg)
+                .drawBehind {
+                    drawLine(
+                        color = dividerColor,
+                        start = Offset(0f, size.height),
+                        end = Offset(size.width, size.height),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                },
         ) {
             CompositionLocalProvider(LocalGlassBackdrop provides null) { header() }
         }
     }
 }
 
-const val VignetteAlpha = 0.76f
+const val VignetteAlpha = 0.92f
 
 fun vignetteBrush(color: Color, opaqueAtTop: Boolean): Brush {
     val stops = 12
