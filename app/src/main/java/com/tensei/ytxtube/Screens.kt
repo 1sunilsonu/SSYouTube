@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Subscriptions
@@ -182,7 +183,52 @@ fun HomeScreen(
     scrollToTop: Int = 0,
 ) {
     val signedIn = Account.signedIn
+    val c = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
     var activeFilter by remember { mutableStateOf(HomeFilter.All) }
+
+    var liveVideos by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var liveLoading by remember { mutableStateOf(false) }
+    var liveRefreshing by remember { mutableStateOf(false) }
+    var liveLoadingMore by remember { mutableStateOf(false) }
+    var liveNextToken by remember { mutableStateOf<String?>(null) }
+    var liveError by remember { mutableStateOf<String?>(null) }
+
+    fun loadLive(refresh: Boolean = false) {
+        if (liveLoading || liveRefreshing) return
+        if (refresh) liveRefreshing = true else liveLoading = true
+        liveError = null
+        scope.launch {
+            runCatching { YouTube.liveFeed() }
+                .onSuccess { page ->
+                    liveVideos = page.videos
+                    liveNextToken = page.next
+                }
+                .onFailure { err ->
+                    if (liveVideos.isEmpty()) {
+                        liveError = YouTube.friendlyError(err)
+                    }
+                }
+            liveLoading = false
+            liveRefreshing = false
+        }
+    }
+
+    fun loadMoreLive() {
+        val token = liveNextToken
+        if (token.isNullOrBlank() || liveLoading || liveLoadingMore) return
+        liveLoadingMore = true
+        scope.launch {
+            runCatching { YouTube.liveFeed(token) }
+                .onSuccess { page ->
+                    val seen = liveVideos.mapTo(HashSet()) { it.id }
+                    liveVideos = liveVideos + page.videos.filter { seen.add(it.id) }
+                    liveNextToken = page.next
+                }
+            liveLoadingMore = false
+        }
+    }
+
     LaunchedEffect(signedIn) {
         if (lib.home.videos.isEmpty()) lib.home.ensureLoaded()
         if (signedIn && lib.channels.isEmpty()) lib.loadChannels()
@@ -191,7 +237,20 @@ fun HomeScreen(
         if (activeFilter == HomeFilter.Subscribed && lib.channels.isEmpty()) {
             lib.loadChannels()
         }
+        if (activeFilter == HomeFilter.Live && liveVideos.isEmpty() && !liveLoading) {
+            loadLive(refresh = false)
+        }
     }
+
+    val combinedLiveVideos = remember(liveVideos, lib.home.videos) {
+        val homeLive = lib.home.videos.filter { it.isLive }
+        if (homeLive.isEmpty()) liveVideos
+        else {
+            val seen = homeLive.mapTo(HashSet()) { it.id }
+            homeLive + liveVideos.filter { seen.add(it.id) }
+        }
+    }
+
     val filteredVideos = remember(lib.home.videos, activeFilter, lib.channels) {
         when (activeFilter) {
             HomeFilter.All -> null
@@ -211,9 +270,10 @@ fun HomeScreen(
                         lib.channels.any { video.fromChannel(it) }
                 }
             }
-            HomeFilter.Live -> lib.home.videos.filter { it.isLive }
+            HomeFilter.Live -> emptyList()
         }
     }
+
     CollapsingHeaderLayout(
         resetKey = scrollToTop to (lib.home.generation to activeFilter),
         header = {
@@ -224,6 +284,76 @@ fun HomeScreen(
         },
     ) { top ->
         when {
+            activeFilter == HomeFilter.Live -> {
+                when {
+                    liveLoading && combinedLiveVideos.isEmpty() -> {
+                        Box(Modifier.fillMaxSize().padding(top = top), Alignment.Center) {
+                            CircularProgressIndicator(
+                                color = c.primary,
+                                strokeWidth = 4.dp,
+                                modifier = Modifier.size(36.dp),
+                            )
+                        }
+                    }
+                    liveError != null && combinedLiveVideos.isEmpty() -> {
+                        Box(Modifier.fillMaxSize().padding(contentPadding.withTop(top))) {
+                            EmptyState(
+                                icon = Icons.Rounded.CloudOff,
+                                title = "Live streams didn't load",
+                                body = liveError.orEmpty(),
+                                action = { PillButton("Try again", { loadLive(refresh = false) }) },
+                            )
+                        }
+                    }
+                    combinedLiveVideos.isEmpty() -> {
+                        Box(Modifier.fillMaxSize().padding(contentPadding.withTop(top))) {
+                            EmptyState(
+                                icon = Icons.Rounded.LiveTv,
+                                title = "No live videos",
+                                body = "There are no live streams available right now.",
+                                action = { PillButton("Refresh", { loadLive(refresh = false) }) },
+                            )
+                        }
+                    }
+                    else -> {
+                        val liveListState = rememberScrollToTop(scrollToTop)
+                        PullToRefresh(
+                            enabled = true,
+                            refreshing = liveRefreshing,
+                            onRefresh = { loadLive(refresh = true) },
+                            topPadding = top,
+                        ) {
+                            LazyColumn(
+                                state = liveListState,
+                                contentPadding = contentPadding.withTop(top),
+                            ) {
+                                items(combinedLiveVideos, key = { "live-" + it.id }) { video ->
+                                    VideoCard(video, onClick = { onOpen(video) })
+                                }
+                                if (!liveNextToken.isNullOrBlank() || liveLoadingMore) {
+                                    item(key = "live-load-more-${combinedLiveVideos.size}") {
+                                        LaunchedEffect(combinedLiveVideos.size, liveNextToken) {
+                                            if (!liveNextToken.isNullOrBlank() && !liveLoadingMore) {
+                                                loadMoreLive()
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = c.primary,
+                                                strokeWidth = 3.dp,
+                                                modifier = Modifier.size(26.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             filteredVideos != null && filteredVideos.isEmpty() && !lib.home.loading -> {
                 Box(Modifier.fillMaxSize().padding(contentPadding.withTop(top))) {
                     EmptyState(
