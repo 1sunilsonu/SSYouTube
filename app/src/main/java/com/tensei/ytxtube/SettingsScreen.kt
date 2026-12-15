@@ -84,6 +84,12 @@ private fun isLightSettingsTheme(): Boolean =
 @Composable
 private fun isAmoledSettingsTheme(): Boolean = ThemeSettings.mode == "amoled"
 
+private fun dropletLabelColor(isLight: Boolean, selected: Boolean): Color = when {
+    isLight -> Color(0xFF12151C)
+    selected -> Color(0xFFFFFFFF)
+    else -> Color(0xFFE4ECF7)
+}
+
 private fun Modifier.auroraWaterDroplet(
     isLight: Boolean,
     accent: Color? = null,
@@ -95,64 +101,64 @@ private fun Modifier.auroraWaterDroplet(
 
     val bodyBrush = when {
         accent != null && isLight -> Brush.verticalGradient(
-            0.0f to accent.copy(alpha = if (selected) 0.42f else 0.28f),
-            0.48f to Color.White.copy(alpha = if (selected) 0.88f else 0.72f),
-            1.0f to accent.copy(alpha = if (selected) 0.36f else 0.22f),
+            0.0f to accent.copy(alpha = if (selected) 0.44f else 0.28f),
+            0.48f to Color.White.copy(alpha = if (selected) 0.90f else 0.74f),
+            1.0f to accent.copy(alpha = if (selected) 0.38f else 0.22f),
         )
         accent != null -> Brush.verticalGradient(
-            0.0f to accent.copy(alpha = if (selected) 0.46f else 0.28f),
-            0.55f to Color(0xFF141824).copy(alpha = 0.76f),
-            1.0f to accent.copy(alpha = if (selected) 0.34f else 0.20f),
+            0.0f to accent.copy(alpha = if (selected) 0.56f else 0.34f),
+            0.48f to Color(0xFF1D2638).copy(alpha = 0.86f),
+            1.0f to accent.copy(alpha = if (selected) 0.46f else 0.26f),
         )
         isLight -> Brush.verticalGradient(
             0.0f to Color.White.copy(alpha = 0.94f),
-            0.46f to Color(0xFFF0F5FC).copy(alpha = 0.76f),
-            0.84f to Color(0xFFD6E2F2).copy(alpha = 0.62f),
+            0.46f to Color(0xFFF0F5FC).copy(alpha = 0.78f),
+            0.84f to Color(0xFFD6E2F2).copy(alpha = 0.64f),
             1.0f to Color.White.copy(alpha = 0.90f),
         )
         else -> Brush.verticalGradient(
-            0.0f to Color.White.copy(alpha = 0.28f),
-            0.45f to Color.White.copy(alpha = 0.10f),
-            0.85f to Color(0xFF0A0D14).copy(alpha = 0.40f),
-            1.0f to Color.White.copy(alpha = 0.20f),
+            0.0f to Color(0xFF34425C).copy(alpha = if (selected) 0.88f else 0.68f),
+            0.48f to Color(0xFF1B2232).copy(alpha = 0.86f),
+            0.86f to Color(0xFF111622).copy(alpha = 0.92f),
+            1.0f to Color(0xFF2D3A52).copy(alpha = 0.78f),
         )
     }
 
     val topShine = Brush.radialGradient(
         colors = listOf(
-            Color.White.copy(alpha = if (isLight) 0.96f else 0.62f),
-            Color.White.copy(alpha = if (isLight) 0.24f else 0.10f),
+            Color.White.copy(alpha = if (isLight) 0.96f else if (selected) 0.56f else 0.38f),
+            Color.White.copy(alpha = if (isLight) 0.24f else 0.12f),
             Color.Transparent,
         ),
         center = Offset(size.width * 0.32f, size.height * 0.22f),
-        radius = minDim * 0.52f,
+        radius = minDim * 0.54f,
     )
 
     val bottomCaustic = Brush.radialGradient(
         colors = listOf(
-            (accent ?: Color.White).copy(alpha = if (isLight) 0.65f else 0.36f),
+            (accent ?: Color(0xFF7CC8F8)).copy(alpha = if (isLight) 0.65f else if (selected) 0.48f else 0.28f),
             Color.Transparent,
         ),
         center = Offset(size.width * 0.62f, size.height * 0.86f),
-        radius = minDim * 0.46f,
+        radius = minDim * 0.48f,
     )
 
     val rimBrush = Brush.verticalGradient(
-        0.0f to Color.White.copy(alpha = if (isLight) 0.98f else 0.72f),
-        0.50f to (accent ?: Color(0xFF7D8FA8)).copy(alpha = if (isLight) 0.42f else 0.28f),
-        1.0f to Color.White.copy(alpha = if (isLight) 0.92f else 0.56f),
+        0.0f to Color.White.copy(alpha = if (isLight) 0.98f else if (selected) 0.78f else 0.52f),
+        0.50f to (accent ?: Color(0xFF8CA4C4)).copy(alpha = if (isLight) 0.42f else 0.36f),
+        1.0f to Color.White.copy(alpha = if (isLight) 0.92f else if (selected) 0.62f else 0.38f),
     )
 
     val topArcBrush = Brush.linearGradient(
         colors = listOf(
-            Color.White.copy(alpha = if (isLight) 0.96f else 0.76f),
+            Color.White.copy(alpha = if (isLight) 0.96f else if (selected) 0.78f else 0.55f),
             Color.White.copy(alpha = 0.0f),
         ),
         start = Offset(size.width * 0.16f, size.height * 0.14f),
         end = Offset(size.width * 0.75f, size.height * 0.52f),
     )
 
-    val strokePx = if (selected) 1.6.dp.toPx() else 1.25.dp.toPx()
+    val strokePx = if (selected) 1.55.dp.toPx() else 1.2.dp.toPx()
     val insetPx = 3.dp.toPx()
 
     onDrawBehind {
@@ -170,7 +176,7 @@ private fun Modifier.auroraWaterDroplet(
             useCenter = false,
             topLeft = Offset(insetPx, insetPx),
             size = Size(arcW, arcH),
-            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round),
+            style = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round),
         )
     }
 }
@@ -184,40 +190,48 @@ private fun Modifier.pastelAuroraCard(
     val fillBrush = remember(isLight, isAmoled) {
         when {
             isLight -> Brush.horizontalGradient(
-                0.0f to Color(0xFFBEE5F6).copy(alpha = 0.78f),
-                0.52f to Color(0xFFE7ECF7).copy(alpha = 0.80f),
-                1.0f to Color(0xFFF7D5E3).copy(alpha = 0.82f),
+                0.0f to Color(0xFFBEE5F6).copy(alpha = 0.80f),
+                0.52f to Color(0xFFE7ECF7).copy(alpha = 0.82f),
+                1.0f to Color(0xFFF7D5E3).copy(alpha = 0.84f),
             )
             isAmoled -> Brush.horizontalGradient(
-                0.0f to Color(0xFF101924).copy(alpha = 0.85f),
-                0.55f to Color(0xFF141720).copy(alpha = 0.85f),
-                1.0f to Color(0xFF24141D).copy(alpha = 0.85f),
+                0.0f to Color(0xFF122133).copy(alpha = 0.92f),
+                0.52f to Color(0xFF141824).copy(alpha = 0.94f),
+                1.0f to Color(0xFF281421).copy(alpha = 0.92f),
             )
             else -> Brush.horizontalGradient(
-                0.0f to Color(0xFF182838).copy(alpha = 0.76f),
-                0.52f to Color(0xFF1E2230).copy(alpha = 0.76f),
-                1.0f to Color(0xFF2F1D29).copy(alpha = 0.78f),
+                0.0f to Color(0xFF1A2F46).copy(alpha = 0.88f),
+                0.52f to Color(0xFF1E2436).copy(alpha = 0.90f),
+                1.0f to Color(0xFF351D2E).copy(alpha = 0.88f),
             )
         }
     }
     val borderBrush = remember(isLight) {
-        Brush.verticalGradient(
-            0.0f to Color.White.copy(alpha = if (isLight) 0.96f else 0.34f),
-            1.0f to Color.White.copy(alpha = if (isLight) 0.62f else 0.12f),
-        )
+        if (isLight) {
+            Brush.verticalGradient(
+                0.0f to Color.White.copy(alpha = 0.96f),
+                1.0f to Color.White.copy(alpha = 0.62f),
+            )
+        } else {
+            Brush.horizontalGradient(
+                0.0f to Color(0xFF8ED8F8).copy(alpha = 0.36f),
+                0.50f to Color.White.copy(alpha = 0.24f),
+                1.0f to Color(0xFFF4A8C8).copy(alpha = 0.34f),
+            )
+        }
     }
-    val shadowColor = Color.Black.copy(alpha = if (isLight) 0.12f else 0.28f)
+    val shadowColor = Color.Black.copy(alpha = if (isLight) 0.12f else 0.34f)
 
     return this
         .shadow(
-            elevation = if (isLight) 4.dp else 6.dp,
+            elevation = if (isLight) 4.dp else 7.dp,
             shape = shape,
             ambientColor = shadowColor,
             spotColor = shadowColor,
         )
         .clip(shape)
         .background(fillBrush)
-        .border(1.1.dp, borderBrush, shape)
+        .border(1.15.dp, borderBrush, shape)
 }
 
 private fun calculateCacheMb(context: Context): Long {
@@ -264,7 +278,7 @@ private fun DropletTogglePill(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(c.onSurface.copy(alpha = 0.05f))
+            .background(if (isLight) Color.Black.copy(alpha = 0.045f) else Color.White.copy(alpha = 0.07f))
             .clickable(interactionSource = null, indication = null, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -285,7 +299,7 @@ private fun DropletTogglePill(
                 .clip(CircleShape)
                 .auroraWaterDroplet(
                     isLight = isLight,
-                    accent = if (enabled) Color(0xFF39C2F0) else Color(0xFF9EB3C8),
+                    accent = if (enabled) Color(0xFF39C2F0) else Color(0xFF8FA3B8),
                     selected = enabled,
                 )
                 .padding(horizontal = 12.dp),
@@ -295,7 +309,7 @@ private fun DropletTogglePill(
                 text = if (enabled) "ON" else "OFF",
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF12151C),
+                color = dropletLabelColor(isLight, enabled),
             )
         }
     }
@@ -323,10 +337,14 @@ fun SettingsScreen(
                 0.45f to Color(0xFFF6F5F9),
                 1.0f to Color(0xFFF9EFF4),
             )
-            isAmoled -> Brush.verticalGradient(listOf(Color.Black, Color.Black))
+            isAmoled -> Brush.verticalGradient(
+                0.0f to Color(0xFF000000),
+                1.0f to Color(0xFF05070B),
+            )
             else -> Brush.verticalGradient(
-                0.0f to Color(0xFF0C0F16),
-                1.0f to Color(0xFF121017),
+                0.0f to Color(0xFF0D121B),
+                0.50f to Color(0xFF10141F),
+                1.0f to Color(0xFF16111B),
             )
         }
     }
@@ -419,7 +437,7 @@ fun SettingsScreen(
     }
 
     val versionName = remember(context) {
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.3.160"
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.3.191"
     }
 
     Column(
@@ -441,8 +459,8 @@ fun SettingsScreen(
                     .shadow(
                         elevation = 5.dp,
                         shape = CircleShape,
-                        ambientColor = Color.Black.copy(alpha = 0.20f),
-                        spotColor = Color.Black.copy(alpha = 0.20f),
+                        ambientColor = Color.Black.copy(alpha = 0.24f),
+                        spotColor = Color.Black.copy(alpha = 0.24f),
                     )
                     .clip(CircleShape)
                     .auroraWaterDroplet(isLight = isLight, selected = true)
@@ -501,7 +519,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
-                            .background(c.onSurface.copy(alpha = 0.10f)),
+                            .background(c.onSurface.copy(alpha = 0.12f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (profile != null) {
@@ -539,8 +557,8 @@ fun SettingsScreen(
                             .shadow(
                                 elevation = 5.dp,
                                 shape = CircleShape,
-                                ambientColor = Color(0xFFFF3B5C).copy(alpha = 0.26f),
-                                spotColor = Color(0xFFFF3B5C).copy(alpha = 0.26f),
+                                ambientColor = Color(0xFFFF3B5C).copy(alpha = 0.28f),
+                                spotColor = Color(0xFFFF3B5C).copy(alpha = 0.28f),
                             )
                             .clip(CircleShape)
                             .auroraWaterDroplet(
@@ -553,7 +571,11 @@ fun SettingsScreen(
                     ) {
                         Text(
                             text = if (profile == null) "Sign in" else I18n.t("sign_out", "Sign out"),
-                            color = if (profile == null) Color(0xFFE01E46) else c.onSurface,
+                            color = when {
+                                profile == null && isLight -> Color(0xFFE01E46)
+                                profile == null -> Color(0xFFFF8FA3)
+                                else -> dropletLabelColor(isLight, selected = true)
+                            },
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
                         )
@@ -588,7 +610,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
-                                .background(c.onSurface.copy(alpha = 0.08f)),
+                                .background(c.onSurface.copy(alpha = 0.10f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -643,9 +665,9 @@ fun SettingsScreen(
                                 val active = themeMode == id
                                 val pillAccent = when (id) {
                                     "system" -> Color(0xFF4FB6E8)
-                                    "dark" -> Color(0xFF495466)
+                                    "dark" -> Color(0xFF6B7C96)
                                     "amoled" -> Color(0xFFE58FB4)
-                                    else -> null
+                                    else -> Color(0xFF9AC5E8)
                                 }
                                 Box(
                                     modifier = Modifier
@@ -658,7 +680,7 @@ fun SettingsScreen(
                                         .clip(CircleShape)
                                         .auroraWaterDroplet(
                                             isLight = isLight,
-                                            accent = pillAccent,
+                                            accent = if (active) pillAccent else null,
                                             selected = active,
                                         )
                                         .clickable(interactionSource = null, indication = null) {
@@ -670,7 +692,7 @@ fun SettingsScreen(
                                         text = label,
                                         fontSize = 12.sp,
                                         fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                                        color = if (id == "dark" && !isLight) Color.White else Color(0xFF12151C),
+                                        color = dropletLabelColor(isLight, active),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -708,7 +730,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
-                                .background(c.onSurface.copy(alpha = 0.08f)),
+                                .background(c.onSurface.copy(alpha = 0.10f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -779,7 +801,7 @@ fun SettingsScreen(
                                         .clip(CircleShape)
                                         .auroraWaterDroplet(
                                             isLight = isLight,
-                                            accent = pillAccent,
+                                            accent = if (active) pillAccent else null,
                                             selected = active,
                                         )
                                         .clickable(interactionSource = null, indication = null) {
@@ -791,7 +813,7 @@ fun SettingsScreen(
                                         text = label,
                                         fontSize = 12.sp,
                                         fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                                        color = Color(0xFF12151C),
+                                        color = dropletLabelColor(isLight, active),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -833,7 +855,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
-                                .background(c.onSurface.copy(alpha = 0.08f)),
+                                .background(c.onSurface.copy(alpha = 0.10f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -953,7 +975,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
-                                .background(c.onSurface.copy(alpha = 0.08f)),
+                                .background(c.onSurface.copy(alpha = 0.10f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -1022,7 +1044,7 @@ fun SettingsScreen(
                                         text = label,
                                         fontSize = 12.sp,
                                         fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                                        color = Color(0xFF12151C),
+                                        color = dropletLabelColor(isLight, active),
                                     )
                                 }
                             }
@@ -1058,7 +1080,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
-                                .background(c.onSurface.copy(alpha = 0.08f)),
+                                .background(c.onSurface.copy(alpha = 0.10f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -1120,7 +1142,7 @@ fun SettingsScreen(
                                     "Clear Cache (${cacheMb} MB)",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF12151C),
+                                    color = dropletLabelColor(isLight, selected = true),
                                 )
                             }
                         }
@@ -1207,7 +1229,12 @@ fun SettingsScreen(
                                 .auroraWaterDroplet(isLight = isLight, accent = Color(0xFF4FB6E8), selected = true)
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
-                            Text("Telegram", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF12151C))
+                            Text(
+                                "Telegram",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = dropletLabelColor(isLight, selected = true),
+                            )
                         }
                     }
                 }
