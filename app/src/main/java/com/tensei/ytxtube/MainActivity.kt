@@ -137,6 +137,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -1459,7 +1460,7 @@ private fun SunilSonuLiquidGlassSplash() {
         }.getOrNull()
     }
 
-    suspend fun dismissSmoothly() {
+    suspend fun dismissSmoothly() = coroutineScope {
         launch {
             portalScale.animateTo(1.13f, tween(420, easing = FastOutSlowInEasing))
         }
