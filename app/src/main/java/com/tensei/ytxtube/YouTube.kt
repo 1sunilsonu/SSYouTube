@@ -270,7 +270,8 @@ object YouTube {
                         .filterIsInstance<StreamInfoItem>()
                         .mapNotNull { it.toVideoItem() }
                         .filter { it.isLive }
-                    val next = if (info.hasNextPage() && vids.isNotEmpty()) "kiosk_live::${info.nextPage.url}" else null
+                    val nextUrl = info.nextPage?.url
+                    val next = if (info.hasNextPage() && vids.isNotEmpty() && !nextUrl.isNullOrBlank()) "kiosk_live::$nextUrl" else null
                     FeedPage(vids, next)
                 } else {
                     val rawUrl = pageUrl.removePrefix("kiosk_live::")
@@ -279,7 +280,8 @@ object YouTube {
                         .filterIsInstance<StreamInfoItem>()
                         .mapNotNull { it.toVideoItem() }
                         .filter { it.isLive }
-                    val next = if (more.hasNextPage() && vids.isNotEmpty()) "kiosk_live::${more.nextPage.url}" else null
+                    val nextUrl = more.nextPage?.url
+                    val next = if (more.hasNextPage() && vids.isNotEmpty() && !nextUrl.isNullOrBlank()) "kiosk_live::$nextUrl" else null
                     FeedPage(vids, next)
                 }
             }.getOrNull()
@@ -299,9 +301,10 @@ object YouTube {
                 .toMutableList()
             var nextPage: Page? = if (info.hasNextPage()) info.nextPage else null
 
-            if (collected.size < 8 && nextPage != null) {
+            val firstPage = nextPage
+            if (collected.size < 8 && firstPage != null) {
                 runCatching {
-                    val more = SearchInfo.getMoreItems(service, handler, nextPage)
+                    val more = SearchInfo.getMoreItems(service, handler, firstPage)
                     val seen = collected.mapTo(HashSet()) { it.id }
                     more.items.filterIsInstance<StreamInfoItem>()
                         .mapNotNull { it.toVideoItem() }
