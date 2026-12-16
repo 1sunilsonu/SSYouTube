@@ -558,8 +558,11 @@ fun YtxTubeTheme(content: @Composable () -> Unit) {
 
 
             LocalContentColor provides scheme.onSurface,
-            content = content,
-        )
+                    ) {
+            RainbowBeatEdgeOverlay(dark = dark, isAmoled = isAmoled) {
+                content()
+            }
+        }
     }
 }
 
