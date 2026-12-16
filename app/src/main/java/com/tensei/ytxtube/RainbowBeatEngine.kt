@@ -1,6 +1,7 @@
 package com.tensei.ytxtube
 
 import android.media.audiofx.Visualizer
+import androidx.annotation.OptIn
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -23,9 +24,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.dp
-import kotlin.math.abs
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.pow
@@ -45,10 +48,42 @@ object BeatSyncBus {
 
     private var visualizer: Visualizer? = null
     private var attachedSessionId: Int = 0
+
     @Volatile
     private var liveVisualizerActive = false
+
     @Volatile
     private var rawBassLevel = 0f
+
+    @OptIn(UnstableApi::class)
+    fun attachToPlayer(player: ExoPlayer) {
+        attachAudioSession(player.audioSessionId)
+        updatePlayback(player.isPlaying)
+
+        player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                if (playing) attachAudioSession(player.audioSessionId)
+                updatePlayback(playing)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    attachAudioSession(player.audioSessionId)
+                } else if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+                    updatePlayback(false)
+                }
+            }
+        })
+
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioSessionIdChanged(
+                eventTime: AnalyticsListener.EventTime,
+                audioSessionId: Int,
+            ) {
+                attachAudioSession(audioSessionId)
+            }
+        })
+    }
 
     fun updatePlayback(playing: Boolean) {
         isPlaying = playing
@@ -87,8 +122,7 @@ object BeatSyncBus {
                                 val im = fft[i * 2 + 1].toFloat()
                                 bassSum += hypot(re, im)
                             }
-                            val normalized = (bassSum / (bins * 95f)).coerceIn(0f, 1.4f)
-                            rawBassLevel = normalized
+                            rawBassLevel = (bassSum / (bins * 95f)).coerceIn(0f, 1.4f)
                             liveVisualizerActive = true
                         }
                     },
@@ -113,12 +147,11 @@ object BeatSyncBus {
         val target = if (liveVisualizerActive) {
             rawBassLevel.coerceIn(0.15f, 1.25f)
         } else {
-            // Multi-harmonic musical rhythm envelope when OS restricts Visualizer
             val beatPhase = (elapsedSec * 2.15f) % 1f
             val kick = (1f - beatPhase).coerceIn(0f, 1f).pow(3.2f)
             val subWave = (sin(elapsedSec * 5.4f) * 0.5f + 0.5f) * 0.35f
-            val vocalSwell = (sin(elapsedSec * 1.7f + 1.1f) * 0.5f + 0.5f) * 0.30f
-            (0.28f + kick * 0.72f + subWave + vocalSwell).coerceIn(0.22f, 1.20f)
+            val swell = (sin(elapsedSec * 1.7f + 1.1f) * 0.5f + 0.5f) * 0.30f
+            (0.28f + kick * 0.72f + subWave + swell).coerceIn(0.22f, 1.20f)
         }
 
         val attack = if (target > beatEnergy) 0.48f else 0.16f
@@ -146,11 +179,11 @@ fun RainbowBeatEdgeOverlay(
     val playing = BeatSyncBus.isPlaying
 
     LaunchedEffect(playing) {
-        var t = 0f
+        var elapsed = 0f
         while (isActive) {
-            BeatSyncBus.tickFrame(t)
+            BeatSyncBus.tickFrame(elapsed)
             delay(24L)
-            t += 0.024f
+            elapsed += 0.024f
         }
     }
 
@@ -175,19 +208,19 @@ fun RainbowBeatEdgeOverlay(
             val energy = if (playing) BeatSyncBus.beatEnergy.coerceIn(0.2f, 1.2f) else 0f
             val kick = if (playing) BeatSyncBus.bassKick.coerceIn(0f, 1f) else 0f
 
-            val sat = if (dark) 0.95f else 0.82f
-            val valBright = if (dark) 1.0f else 0.92f
+            val sat = if (dark) 0.95f else 0.80f
+            val bright = if (dark) 1.0f else 0.92f
 
             fun rgbAt(offsetDeg: Float, alpha: Float): Color =
-                Color.hsv((hueShift + offsetDeg) % 360f, sat, valBright, alpha.coerceIn(0f, 1f))
+                Color.hsv((hueShift + offsetDeg) % 360f, sat, bright, alpha.coerceIn(0f, 1f))
 
-            // 1. 4-Corner Beat-Reactive Rainbow Blooms
-            val cornerBaseAlpha = when {
+            // 1. Charon kono (4 corners) par Beat-Reactive Rainbow Glow
+            val cornerAlpha = when {
                 playing && isAmoled -> 0.24f + energy * 0.26f + kick * 0.14f
                 playing && dark -> 0.20f + energy * 0.22f + kick * 0.12f
                 playing -> 0.14f + energy * 0.16f + kick * 0.08f
-                dark -> 0.08f
-                else -> 0.055f
+                dark -> 0.09f
+                else -> 0.06f
             }
             val cornerRadius = minDim * (if (playing) (0.44f + energy * 0.22f + kick * 0.10f) else 0.36f)
 
@@ -202,8 +235,8 @@ fun RainbowBeatEdgeOverlay(
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            rgbAt(degOffset, cornerBaseAlpha),
-                            rgbAt(degOffset + 45f, cornerBaseAlpha * 0.45f),
+                            rgbAt(degOffset, cornerAlpha),
+                            rgbAt(degOffset + 45f, cornerBaseAlphaOr(cornerAlpha)),
                             Color.Transparent,
                         ),
                         center = center,
@@ -214,9 +247,9 @@ fun RainbowBeatEdgeOverlay(
                 )
             }
 
-            // 2. Rotating Rainbow RGB Perimeter Neon Border (Pulses with Beat)
-            val screenCenter = Offset(w * 0.5f, h * 0.5f)
-            val rainbowSpectrum = listOf(
+            // 2. Charon edges par chalta hua Rainbow RGB Border
+            val centerPoint = Offset(w * 0.5f, h * 0.5f)
+            val spectrum = listOf(
                 rgbAt(0f, 1f),
                 rgbAt(60f, 1f),
                 rgbAt(120f, 1f),
@@ -226,40 +259,40 @@ fun RainbowBeatEdgeOverlay(
                 rgbAt(360f, 1f),
             )
 
-            val outerStrokePx = (if (playing) (5.dp.toPx() + energy * 7.dp.toPx() + kick * 4.dp.toPx()) else 3.dp.toPx())
-            val innerStrokePx = (if (playing) (1.6.dp.toPx() + energy * 1.4.dp.toPx()) else 1.dp.toPx())
+            val outerStroke = if (playing) (5.dp.toPx() + energy * 7.dp.toPx() + kick * 4.dp.toPx()) else 3.dp.toPx()
+            val innerStroke = if (playing) (1.6.dp.toPx() + energy * 1.4.dp.toPx()) else 1.1.dp.toPx()
             val edgeAlpha = when {
                 playing && dark -> (0.42f + energy * 0.38f).coerceAtMost(0.92f)
                 playing -> (0.30f + energy * 0.30f).coerceAtMost(0.75f)
-                dark -> 0.16f
-                else -> 0.12f
+                dark -> 0.18f
+                else -> 0.13f
             }
+
+            val inset = 1.dp.toPx()
             val screenCorner = CornerRadius(24.dp.toPx(), 24.dp.toPx())
 
-            rotate(degrees = hueShift, pivot = screenCenter) {
-                // Soft outer neon halo along all 4 edges & corners
-                drawRoundRect(
-                    brush = Brush.sweepGradient(
-                        colors = rainbowSpectrum.map { it.copy(alpha = edgeAlpha * 0.42f) },
-                        center = screenCenter,
-                    ),
-                    topLeft = Offset.Zero,
-                    size = size,
-                    cornerRadius = screenCorner,
-                    style = Stroke(width = outerStrokePx),
-                )
-                // Crisp inner RGB laser edge
-                drawRoundRect(
-                    brush = Brush.sweepGradient(
-                        colors = rainbowSpectrum.map { it.copy(alpha = edgeAlpha) },
-                        center = screenCenter,
-                    ),
-                    topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
-                    size = Size(abs(w - 2.dp.toPx()), abs(h - 2.dp.toPx())),
-                    cornerRadius = screenCorner,
-                    style = Stroke(width = innerStrokePx),
-                )
-            }
+            drawRoundRect(
+                brush = Brush.sweepGradient(
+                    colors = spectrum.map { it.copy(alpha = edgeAlpha * 0.42f) },
+                    center = centerPoint,
+                ),
+                topLeft = Offset.Zero,
+                size = size,
+                cornerRadius = screenCorner,
+                style = Stroke(width = outerStroke),
+            )
+            drawRoundRect(
+                brush = Brush.sweepGradient(
+                    colors = spectrum.map { it.copy(alpha = edgeAlpha) },
+                    center = centerPoint,
+                ),
+                topLeft = Offset(inset, inset),
+                size = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f)),
+                cornerRadius = screenCorner,
+                style = Stroke(width = innerStroke),
+            )
         }
     }
 }
+
+private fun cornerBaseAlphaOr(alpha: Float): Float = alpha * 0.45f
