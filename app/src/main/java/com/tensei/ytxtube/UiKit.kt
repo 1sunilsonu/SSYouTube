@@ -1,8 +1,8 @@
 package com.tensei.ytxtube
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -69,7 +70,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -227,7 +227,7 @@ fun ScreenHeader(
     ) {
         if (brandMark) {
             BrandMark()
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(9.dp))
         }
         Text(
             text = title,
@@ -263,11 +263,103 @@ fun BackScreenHeader(
 
 @Composable
 fun BrandMark() {
-    Image(
-        painter = painterResource(R.drawable.ic_brand),
-        contentDescription = null,
-        modifier = Modifier.size(26.dp),
-    )
+    Canvas(modifier = Modifier.size(width = 34.dp, height = 25.dp)) {
+        val w = size.width
+        val h = size.height
+        val corner = CornerRadius(7.5.dp.toPx(), 7.5.dp.toPx())
+        val pad = 1.6.dp.toPx()
+        val rectTopLeft = Offset(pad, pad)
+        val rectSize = Size(w - pad * 2f, h - pad * 2f)
+
+        // Outer neon red ambient glow
+        drawRoundRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFFFF1744).copy(alpha = 0.55f),
+                    Color(0xFFFF0033).copy(alpha = 0.20f),
+                    Color.Transparent,
+                ),
+                center = Offset(w * 0.5f, h * 0.5f),
+                radius = w * 0.65f,
+            ),
+            topLeft = Offset.Zero,
+            size = size,
+            cornerRadius = CornerRadius(9.dp.toPx(), 9.dp.toPx()),
+        )
+
+        // Deep obsidian-crimson glass base
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    Color(0xFF1F0911),
+                    Color(0xFF0E0509),
+                )
+            ),
+            topLeft = rectTopLeft,
+            size = rectSize,
+            cornerRadius = corner,
+        )
+
+        // Outer red neon tube bloom
+        drawRoundRect(
+            color = Color(0xFFFF1744).copy(alpha = 0.50f),
+            topLeft = rectTopLeft,
+            size = rectSize,
+            cornerRadius = corner,
+            style = Stroke(width = 3.2.dp.toPx()),
+        )
+
+        // Crisp red neon tube border
+        drawRoundRect(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color(0xFFFF3B62),
+                    Color(0xFFFF0033),
+                    Color(0xFFFF5277),
+                )
+            ),
+            topLeft = rectTopLeft,
+            size = rectSize,
+            cornerRadius = corner,
+            style = Stroke(width = 1.65.dp.toPx()),
+        )
+
+        // Center hollow neon play triangle (matching custom neon icon)
+        val cx = w * 0.52f
+        val cy = h * 0.50f
+        val triHalfH = h * 0.22f
+        val triLeftX = cx - w * 0.11f
+        val triRightX = cx + w * 0.13f
+
+        val playPath = Path().apply {
+            moveTo(triLeftX, cy - triHalfH)
+            lineTo(triRightX, cy)
+            lineTo(triLeftX, cy + triHalfH)
+            close()
+        }
+
+        // Ice-blue / cyan outer glow around play triangle
+        drawPath(
+            path = playPath,
+            color = Color(0xFF40C4FF).copy(alpha = 0.52f),
+            style = Stroke(
+                width = 3.4.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
+
+        // Bright pure-white neon tube core
+        drawPath(
+            path = playPath,
+            color = Color.White,
+            style = Stroke(
+                width = 1.75.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
+    }
 }
 
 @Composable
