@@ -1,11 +1,16 @@
 package com.tensei.ytxtube
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,15 +25,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -272,8 +279,12 @@ class ChannelState(rawUrl: String, private val scope: CoroutineScope) {
     }
 
     fun toggleSubscribe(onError: (String) -> Unit) {
+        if (!Account.signedIn) {
+            onError("Sign in to subscribe to channels")
+            return
+        }
         val id = details?.id ?: return
-        val before = subscribed ?: return
+        val before = subscribed ?: false
         subscribed = !before
         scope.launch {
             runCatching { InnerTube.setSubscribed(id, !before) }
@@ -312,7 +323,7 @@ private fun ChannelSortStrip(selected: ChannelVideoSort, onSelect: (ChannelVideo
         backdrop = null,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         height = 34.dp,
         fontSize = 11.5.sp,
         accentSelectedText = true,
@@ -392,30 +403,52 @@ fun ChannelScreen(
                             ) {
                                 Column(Modifier.padding(horizontal = 16.dp)) {
                                     if (d.banner != null) {
-                                        Thumbnail(d.banner, Modifier.fillMaxWidth().aspectRatio(5.6f), radius = 12)
-                                        Spacer(Modifier.height(16.dp))
+                                        Thumbnail(d.banner, Modifier.fillMaxWidth().aspectRatio(5.6f), radius = 14)
+                                        Spacer(Modifier.height(14.dp))
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        ChannelAvatar(d.avatar, d.name, size = 76)
+                                        Box(
+                                            modifier = Modifier
+                                                .size(80.dp)
+                                                .clip(CircleShape)
+                                                .border(
+                                                    width = 2.dp,
+                                                    brush = Brush.sweepGradient(
+                                                        listOf(
+                                                            Color(0xFFFF2A5F),
+                                                            Color(0xFFFF9E00),
+                                                            Color(0xFF00E676),
+                                                            Color(0xFF00B0FF),
+                                                            Color(0xFFD500F9),
+                                                            Color(0xFFFF2A5F),
+                                                        )
+                                                    ),
+                                                    shape = CircleShape,
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            ChannelAvatar(d.avatar, d.name, size = 74)
+                                        }
                                         Spacer(Modifier.width(14.dp))
                                         Column(Modifier.weight(1f)) {
                                             ChannelNameWithBadge(d.name, verified = d.verified, maxLines = 2)
                                             d.handle?.let { handle ->
                                                 Spacer(Modifier.height(2.dp))
-                                                Text("@$handle", color = c.onSurfaceVariant, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("@$handle", color = c.onSurfaceVariant, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                             channelStatLine(d.subscribers, d.videoCount).takeIf { it.isNotBlank() }?.let { stats ->
-                                                Text(stats, color = c.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                                Spacer(Modifier.height(2.dp))
+                                                Text(stats, color = c.onSurfaceVariant, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                                             }
                                         }
                                     }
-                                    state.subscribed?.let { subscribed ->
-                                        Spacer(Modifier.height(14.dp))
-                                        ChannelSubscribeButton(subscribed) { state.toggleSubscribe(onMessage) }
-                                    }
                                     if (d.description.isNotBlank()) {
-                                        Spacer(Modifier.height(12.dp))
-                                        Text(d.description, color = c.onSurfaceVariant, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                        Spacer(Modifier.height(10.dp))
+                                        Text(d.description, color = c.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Spacer(Modifier.height(12.dp))
+                                    ChannelSubscribeButton(subscribed = state.subscribed == true) {
+                                        state.toggleSubscribe(onMessage)
                                     }
                                 }
                             }
@@ -431,7 +464,7 @@ fun ChannelScreen(
                                     }
                                 }
                                 itemsIndexed(state.sortedVideos, key = { idx, video -> "cv_${idx}_${video.id}" }) { _, video ->
-                                    VideoCard(video, onClick = { onOpen(video) })
+                                    ChannelVideoRow(video, onClick = { onOpen(video) })
                                 }
                                 if (state.loading || (state.hasMore && state.sort == ChannelVideoSort.Latest)) item(key = "cv_loader") {
                                     Box(Modifier.fillMaxWidth().padding(28.dp), Alignment.Center) {
@@ -483,7 +516,7 @@ fun ChannelScreen(
                                     }
                                 } else {
                                     itemsIndexed(state.liveVideos, key = { idx, video -> "cl_${idx}_${video.id}" }) { _, video ->
-                                        VideoCard(video, onClick = { onOpen(video) })
+                                        ChannelVideoRow(video, onClick = { onOpen(video) })
                                     }
                                 }
                             }
@@ -516,6 +549,111 @@ fun ChannelScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChannelVideoRow(video: VideoItem, onClick: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    val menu = LocalVideoMenu.current
+    val view = LocalView.current
+    val tv = TvMode.isTv
+    val meta = remember(video.views, video.uploaded, video.isLive) {
+        if (video.isLive) {
+            listOfNotNull(
+                video.views.takeIf { it >= 0 }?.let { "${formatCount(it)} ${I18n.t("watching", "watching")}" } ?: I18n.t("live_now", "Live now"),
+            ).joinToString(" · ")
+        } else {
+            listOfNotNull(
+                video.views.takeIf { it >= 0 }?.let { "▷ ${formatCount(it)}" },
+                video.uploaded?.ifBlank { null }?.let { I18n.translateTimeAgo(it) },
+            ).joinToString(" · ")
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (tv) Modifier.tvFocusRing() else Modifier)
+            .prefetchOnPress(video.id)
+            .combinedClickable(
+                interactionSource = null,
+                indication = null,
+                onLongClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    menu(video)
+                },
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onClick()
+                },
+            )
+            .padding(start = 16.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(158.dp)
+                .clip(RoundedCornerShape(10.dp)),
+        ) {
+            Thumbnail(
+                url = video.thumbnail,
+                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                radius = 0,
+                videoId = video.id,
+            )
+            DurationPill(
+                seconds = video.durationSec,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp),
+                small = true,
+                isLive = video.isLive,
+            )
+            ResumeBar(video.id, Modifier.align(Alignment.BottomStart))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(top = 1.dp),
+        ) {
+            Text(
+                text = video.title,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+                lineHeight = 18.5.sp,
+                color = c.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (meta.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = meta,
+                    color = c.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clickable(interactionSource = null, indication = null) {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    menu(video)
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Rounded.MoreHoriz,
+                contentDescription = "Options",
+                tint = c.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
 @Composable
 private fun ChannelSubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
@@ -533,7 +671,7 @@ private fun ChannelSubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
         Modifier
             .squishOn(subscribed)
             .fillMaxWidth()
-            .height(46.dp)
+            .height(42.dp)
             .pressable(onClick = onClick)
             .clip(CircleShape)
             .background(container),
@@ -544,7 +682,12 @@ private fun ChannelSubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
             FlourishIcon(Icons.Rounded.NotificationsActive, null, active = true, kind = Flourish.Ring, tint = content, size = 18.dp)
             Spacer(Modifier.width(6.dp))
         }
-        Text(if (subscribed) I18n.t("subscribed", "Subscribed") else I18n.t("subscribe", "Subscribe"), color = content, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+        Text(
+            text = if (subscribed) I18n.t("subscribed", "Subscribed") else I18n.t("subscribe", "Subscribe"),
+            color = content,
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp,
+        )
     }
 }
 
