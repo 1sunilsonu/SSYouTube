@@ -1,6 +1,8 @@
 package com.tensei.ytxtube
 
 import android.view.inputmethod.InputMethodManager
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,20 +33,27 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Subscriptions
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.WatchLater
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -76,6 +85,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Calendar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -715,7 +725,14 @@ fun LibraryScreen(
     onAccount: () -> Unit,
     scrollToTop: Int = 0,
 ) {
+    val context = LocalContext.current
+    val c = MaterialTheme.colorScheme
     val signedIn = Account.signedIn
+    var showAllHistory by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        WatchHistoryStore.init(context)
+    }
     LaunchedEffect(signedIn) {
         if (signedIn) {
             lib.history.ensureLoaded()
@@ -723,8 +740,30 @@ fun LibraryScreen(
             if (lib.channels.isEmpty()) lib.loadChannels()
         }
     }
+
+    val mergedHistoryVideos = remember(WatchHistoryStore.entries, lib.history.videos, signedIn) {
+        val local = WatchHistoryStore.entries.map { it.video }
+        if (!signedIn || lib.history.videos.isEmpty()) {
+            local
+        } else {
+            val seen = local.mapTo(HashSet()) { it.id }
+            local + lib.history.videos.filter { seen.add(it.id) }
+        }
+    }
+
+    if (showAllHistory) {
+        BackHandler { showAllHistory = false }
+        WatchHistoryScreen(
+            remoteHistory = if (signedIn) lib.history.videos else emptyList(),
+            contentPadding = contentPadding,
+            onBack = { showAllHistory = false },
+            onOpen = onOpen,
+        )
+        return
+    }
+
     CollapsingHeaderLayout(
-        resetKey = scrollToTop to lib.history.generation,
+        resetKey = scrollToTop to (lib.history.generation + WatchHistoryStore.entries.size),
         header = { ScreenHeader(title = I18n.t("tab_library", "Library")) { HeaderActions(onSearch, onAccount) } },
     ) { top ->
         PullToRefresh(
@@ -734,39 +773,78 @@ fun LibraryScreen(
             topPadding = top,
         ) {
             LazyColumn(state = rememberScrollToTop(scrollToTop), contentPadding = contentPadding.withTop(top)) {
-                if (!signedIn) {
-                    item {
-                        EmptyState(
-                            icon = Icons.Rounded.VideoLibrary,
-                            title = "Your library",
-                            body = "Sign in with Google for your history, Watch later, liked videos and playlists.",
-                            action = { PillButton("Sign in with Google", onSignIn) },
+                item(key = "historyTitle") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = I18n.t("history", "History"),
+                            fontFamily = RoundedHeavy,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 21.sp,
+                            letterSpacing = (-0.6).sp,
                         )
+                        Surface(
+                            modifier = Modifier.pressable { showAllHistory = true },
+                            shape = CircleShape,
+                            color = Color.Transparent,
+                            border = BorderStroke(1.dp, c.outlineVariant.copy(alpha = 0.7f)),
+                        ) {
+                            Text(
+                                text = "View all",
+                                color = c.onSurface,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.5.sp,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
+                            )
+                        }
                     }
-                    return@LazyColumn
                 }
-                item(key = "historyTitle") { SectionTitle(I18n.t("history", "History")) }
                 item(key = "history") {
-                    val history = lib.history.videos
                     when {
-                        history.isNotEmpty() -> LazyRow(
+                        mergedHistoryVideos.isNotEmpty() -> LazyRow(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            items(history.take(20), key = { "h-" + it.id }) { video -> HistoryCard(video) { onOpen(video) } }
+                            items(mergedHistoryVideos.take(25), key = { "h-" + it.id }) { video ->
+                                HistoryCard(video) { onOpen(video) }
+                            }
                         }
-                        lib.history.loading -> Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) {
-                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, strokeWidth = 4.dp, modifier = Modifier.size(28.dp))
+                        signedIn && lib.history.loading -> Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) {
+                            CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(28.dp))
                         }
-                        else -> Text(
-                            lib.history.error ?: "Nothing watched yet.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp,
-                            modifier = Modifier.padding(horizontal = 20.dp),
-                        )
+                        else -> Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(c.surfaceContainerLow)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                        ) {
+                            Text(
+                                text = if (WatchHistoryStore.paused)
+                                    "Watch history is paused. Tap View all to turn it back on."
+                                else
+                                    "Videos you watch will appear here automatically.",
+                                color = c.onSurfaceVariant,
+                                fontSize = 13.5.sp,
+                            )
+                        }
                     }
                 }
 
-                if (lib.channels.isNotEmpty()) {
+                if (!signedIn) {
+                    item(key = "librarySignInBanner") {
+                        Spacer(Modifier.height(14.dp))
+                        AnonHomeBanner(onSignIn = onSignIn, onSearch = onSearch)
+                    }
+                }
+
+                if (signedIn && lib.channels.isNotEmpty()) {
                     item(key = "subscriptionsTitle") {
                         Row(
                             modifier = Modifier
@@ -778,7 +856,7 @@ fun LibraryScreen(
                             SectionTitle(I18n.t("subscriptions", "Subscriptions"), modifier = Modifier.padding(0.dp))
                             Text(
                                 "All",
-                                color = MaterialTheme.colorScheme.primary,
+                                color = c.primary,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp,
                                 modifier = Modifier
@@ -805,7 +883,7 @@ fun LibraryScreen(
                                     Text(
                                         ch.name,
                                         fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = c.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -816,12 +894,18 @@ fun LibraryScreen(
                 }
 
                 item(key = "playlistsTitle") { SectionTitle("Playlists") }
-                val pinned = listOf(
-                    PlaylistRef("WL", "Watch later", null, null),
-                    PlaylistRef("MDL", "YTX Music Downloads", null, null),
-                    PlaylistRef("LL", "Liked videos", null, null),
-                )
-                items((pinned + lib.playlists).chunked(2), key = { row -> row.joinToString { it.id } }) { row ->
+                val playlistsToShow = if (signedIn) {
+                    listOf(
+                        PlaylistRef("WL", "Watch later", null, null),
+                        PlaylistRef("MDL", "YTX Music Downloads", null, null),
+                        PlaylistRef("LL", "Liked videos", null, null),
+                    ) + lib.playlists
+                } else {
+                    listOf(
+                        PlaylistRef("MDL", "YTX Music Downloads", null, null),
+                    )
+                }
+                items(playlistsToShow.chunked(2), key = { row -> row.joinToString { it.id } }) { row ->
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         row.forEach { pl -> PlaylistTile(pl, Modifier.weight(1f)) { onOpenPlaylist(pl) } }
                         if (row.size == 1) Spacer(Modifier.weight(1f))
@@ -834,14 +918,379 @@ fun LibraryScreen(
 
 @Composable
 private fun HistoryCard(video: VideoItem, onClick: () -> Unit) {
+    val c = MaterialTheme.colorScheme
     val menu = LocalVideoMenu.current
-    Column(Modifier.width(168.dp).prefetchOnPress(video.id).pressable(pressedScale = 0.97f, onLongClick = { menu(video) }, onClick = onClick)) {
-        Box {
-            Thumbnail(video.thumbnail, Modifier.fillMaxWidth().aspectRatio(16f / 9f), radius = 12)
-            DurationPill(video.durationSec, Modifier.align(Alignment.BottomEnd).padding(6.dp), small = true)
+    Column(
+        Modifier
+            .width(164.dp)
+            .prefetchOnPress(video.id)
+            .pressable(pressedScale = 0.97f, onLongClick = { menu(video) }, onClick = onClick),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp)),
+        ) {
+            Thumbnail(video.thumbnail, Modifier.fillMaxWidth().aspectRatio(16f / 9f), radius = 0, videoId = video.id)
+            DurationPill(video.durationSec, Modifier.align(Alignment.BottomEnd).padding(6.dp), small = true, isLive = video.isLive)
+            ResumeBar(video.id, Modifier.align(Alignment.BottomStart))
         }
         Spacer(Modifier.height(7.dp))
-        Text(video.title, fontSize = 13.sp, fontWeight = FontWeight.Bold, lineHeight = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = video.title.ifBlank { "Watched video" },
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 16.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (video.channel.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = video.channel,
+                        fontSize = 11.5.sp,
+                        color = c.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clickable(interactionSource = null, indication = null) { menu(video) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.MoreVert,
+                    contentDescription = "Options",
+                    tint = c.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+private enum class HistoryDayBucket(val title: String) {
+    Today("Today"),
+    Yesterday("Yesterday"),
+    ThisWeek("This week"),
+    Earlier("Earlier"),
+}
+
+private fun bucketForTimestamp(watchedAt: Long): HistoryDayBucket {
+    if (watchedAt <= 0L) return HistoryDayBucket.Earlier
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    val startOfToday = cal.timeInMillis
+    val startOfYesterday = startOfToday - 86_400_000L
+    val startOfWeek = startOfToday - 6 * 86_400_000L
+    return when {
+        watchedAt >= startOfToday -> HistoryDayBucket.Today
+        watchedAt >= startOfYesterday -> HistoryDayBucket.Yesterday
+        watchedAt >= startOfWeek -> HistoryDayBucket.ThisWeek
+        else -> HistoryDayBucket.Earlier
+    }
+}
+
+@Composable
+fun WatchHistoryScreen(
+    remoteHistory: List<VideoItem>,
+    contentPadding: PaddingValues,
+    onBack: () -> Unit,
+    onOpen: (VideoItem) -> Unit,
+) {
+    val c = MaterialTheme.colorScheme
+    val menu = LocalVideoMenu.current
+    var searchQuery by remember { mutableStateOf("") }
+    var confirmClear by remember { mutableStateOf(false) }
+
+    val allEntries = remember(WatchHistoryStore.entries, remoteHistory) {
+        val local = WatchHistoryStore.entries
+        if (remoteHistory.isEmpty()) local
+        else {
+            val seen = local.mapTo(HashSet()) { it.video.id }
+            local + remoteHistory.filter { seen.add(it.id) }.map { WatchHistoryEntry(it, 0L) }
+        }
+    }
+
+    val filteredEntries = remember(allEntries, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) allEntries
+        else allEntries.filter {
+            it.video.title.contains(q, ignoreCase = true) ||
+                it.video.channel.contains(q, ignoreCase = true)
+        }
+    }
+
+    val grouped = remember(filteredEntries) {
+        filteredEntries.groupBy { bucketForTimestamp(it.watchedAt) }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear watch history?", fontWeight = FontWeight.Bold) },
+            text = { Text("Your SSYoutube watch history on this device will be cleared.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        WatchHistoryStore.clearAll()
+                        confirmClear = false
+                    },
+                ) {
+                    Text("Clear watch history", color = c.primary, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    Box(Modifier.fillMaxSize().background(c.surface)) {
+        CollapsingHeaderLayout(
+            header = {
+                Column(Modifier.fillMaxWidth()) {
+                    BackScreenHeader(onBack = onBack) {
+                        Text(
+                            text = "Watch history",
+                            modifier = Modifier.weight(1f),
+                            fontFamily = RoundedHeavy,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 22.sp,
+                            letterSpacing = (-0.6).sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (WatchHistoryStore.entries.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .pressable { confirmClear = true },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Delete,
+                                    contentDescription = "Clear watch history",
+                                    tint = c.onSurface,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .pressable { WatchHistoryStore.togglePaused() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (WatchHistoryStore.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = if (WatchHistoryStore.paused) "Turn on watch history" else "Pause watch history",
+                                tint = if (WatchHistoryStore.paused) c.primary else c.onSurface,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .height(42.dp)
+                            .clip(CircleShape)
+                            .background(c.surfaceContainerHigh)
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = c.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Box(Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text("Search watch history", color = c.onSurfaceVariant, fontSize = 14.sp)
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = c.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                                cursorBrush = SolidColor(c.primary),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier.size(32.dp).pressable { searchQuery = "" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = c.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            },
+        ) { top ->
+            if (filteredEntries.isEmpty()) {
+                Box(Modifier.fillMaxSize().padding(contentPadding.withTop(top))) {
+                    EmptyState(
+                        icon = Icons.Rounded.History,
+                        title = if (searchQuery.isNotBlank()) "No matching videos" else "No watch history",
+                        body = if (searchQuery.isNotBlank())
+                            "Nothing in your watch history matched “$searchQuery”."
+                        else if (WatchHistoryStore.paused)
+                            "Watch history is currently paused."
+                        else
+                            "Videos and Shorts you watch will show up here.",
+                        action = if (WatchHistoryStore.paused) {
+                            { PillButton("Turn on watch history", { WatchHistoryStore.togglePaused() }) }
+                        } else null,
+                    )
+                }
+            } else {
+                LazyColumn(contentPadding = contentPadding.withTop(top)) {
+                    if (WatchHistoryStore.paused) {
+                        item(key = "paused_banner") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(c.surfaceContainerLow)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "Watch history is paused",
+                                    color = c.onSurfaceVariant,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    "Turn on",
+                                    color = c.primary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.pressable { WatchHistoryStore.togglePaused() },
+                                )
+                            }
+                        }
+                    }
+
+                    HistoryDayBucket.entries.forEach { bucket ->
+                        val bucketItems = grouped[bucket].orEmpty()
+                        if (bucketItems.isNotEmpty()) {
+                            item(key = "bucket_${bucket.name}") {
+                                Text(
+                                    text = bucket.title,
+                                    fontFamily = RoundedHeavy,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp,
+                                    color = c.onSurface,
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
+                                )
+                            }
+                            items(bucketItems, key = { "wh_${bucket.name}_${it.video.id}" }) { entry ->
+                                val video = entry.video
+                                val meta = remember(video.channel, video.views, video.uploaded, video.isLive) {
+                                    metaLine(video.channel, video.views, video.uploaded, video.isLive)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .prefetchOnPress(video.id)
+                                        .pressable(
+                                            onLongClick = { menu(video) },
+                                            onClick = { onOpen(video) },
+                                        )
+                                        .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(156.dp)
+                                            .clip(RoundedCornerShape(10.dp)),
+                                    ) {
+                                        Thumbnail(
+                                            url = video.thumbnail,
+                                            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                                            radius = 0,
+                                            videoId = video.id,
+                                        )
+                                        DurationPill(
+                                            seconds = video.durationSec,
+                                            modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp),
+                                            small = true,
+                                            isLive = video.isLive,
+                                        )
+                                        ResumeBar(video.id, Modifier.align(Alignment.BottomStart))
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = video.title.ifBlank { "Watched video" },
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp,
+                                            lineHeight = 18.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (meta.isNotBlank()) {
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = meta,
+                                                color = c.onSurfaceVariant,
+                                                fontSize = 12.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clickable(interactionSource = null, indication = null) {
+                                                    WatchHistoryStore.remove(video.id)
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "Remove from watch history",
+                                                tint = c.onSurfaceVariant,
+                                                modifier = Modifier.size(17.dp),
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clickable(interactionSource = null, indication = null) { menu(video) },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.MoreVert,
+                                                contentDescription = "Options",
+                                                tint = c.onSurfaceVariant,
+                                                modifier = Modifier.size(17.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
