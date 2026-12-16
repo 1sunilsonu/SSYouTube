@@ -1,6 +1,7 @@
 package com.tensei.ytxtube
 
 import android.content.ComponentName
+import android.os.Bundle
 import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -36,6 +37,26 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+object AutoPlaySettings {
+    var enabled by mutableStateOf(true)
+    var userLoopEnabled by mutableStateOf(false)
+    private val recentIds = LinkedHashSet<String>()
+
+    @Synchronized
+    fun recordPlayed(id: String?) {
+        if (id.isNullOrBlank()) return
+        recentIds.remove(id)
+        recentIds.add(id)
+        while (recentIds.size > 50) {
+            val first = recentIds.firstOrNull() ?: break
+            recentIds.remove(first)
+        }
+    }
+
+    @Synchronized
+    fun isRecentlyPlayed(id: String): Boolean = id in recentIds
+}
 
 @Stable
 class PlayerState(private val scope: CoroutineScope) {
@@ -76,23 +97,15 @@ class PlayerState(private val scope: CoroutineScope) {
     var shuffleEnabled by mutableStateOf(false)
         private set
     var isMusicMode by mutableStateOf(false)
-    var autoPlayEnabled by mutableStateOf(true)
-        private set
+    var autoPlayEnabled: Boolean
+        get() = AutoPlaySettings.enabled
+        private set(value) {
+            AutoPlaySettings.enabled = value
+        }
     var videoZoom by mutableFloatStateOf(1f)
     var zoomToFill by mutableStateOf(false)
 
-    private val recentPlayedIds = LinkedHashSet<String>()
     private var autoAdvancing = false
-
-    private fun recordPlayedId(id: String?) {
-        if (id.isNullOrBlank()) return
-        recentPlayedIds.remove(id)
-        recentPlayedIds.add(id)
-        while (recentPlayedIds.size > 50) {
-            val first = recentPlayedIds.firstOrNull() ?: break
-            recentPlayedIds.remove(first)
-        }
-    }
 
     fun resetZoom() { videoZoom = 1f; zoomToFill = false }
 
@@ -102,8 +115,22 @@ class PlayerState(private val scope: CoroutineScope) {
     }
 
     fun toggleAutoPlay() {
-        autoPlayEnabled = !autoPlayEnabled
-        actionMessage = if (autoPlayEnabled) "Autoplay on" else "Autoplay off"
+        val next = !AutoPlaySettings.enabled
+        AutoPlaySettings.enabled = next
+        actionMessage = if (next) "Autoplay on" else "Autoplay off"
+        val player = controller ?: return
+        if (!next) {
+            removeAutoQueuedItems(player)
+        }
+    }
+
+    private fun removeAutoQueuedItems(player: MediaController) {
+        for (i in player.mediaItemCount - 1 downTo player.currentMediaItemIndex + 1) {
+            val isAuto = player.getMediaItemAt(i).mediaMetadata.extras?.getBoolean("auto_queued", false) == true
+            if (isAuto) {
+                player.removeMediaItem(i)
+            }
+        }
     }
 
     fun toggleShuffle() {
@@ -135,9 +162,11 @@ class PlayerState(private val scope: CoroutineScope) {
 
     fun toggleLoop() {
         val player = controller ?: return
-        val next = if (player.repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ONE
-        player.repeatMode = next
-        loopEnabled = next == Player.REPEAT_MODE_ONE
+        val nextLoop = !AutoPlaySettings.userLoopEnabled
+        AutoPlaySettings.userLoopEnabled = nextLoop
+        val nextMode = if (nextLoop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        player.repeatMode = nextMode
+        loopEnabled = nextLoop
         actionMessage = if (loopEnabled) "Loop on" else "Loop off"
     }
 
@@ -279,7 +308,7 @@ class PlayerState(private val scope: CoroutineScope) {
         autoAdvancing = false
         isMusicMode = false
         AudioOnly.set(false)
-        recordPlayedId(item.id)
+        AutoPlaySettings.recordPlayed(item.id)
         if (startPlayback) {
             runCatching { controller?.pause() }
             isPlaying = false
@@ -288,6 +317,9 @@ class PlayerState(private val scope: CoroutineScope) {
             bufferedMs = 0L
             durationMs = 0L
             Net.prewarmMediaConnection()
+        } else {
+            isPlaying = controller?.isPlaying == true
+            isBuffering = controller?.playbackState == Player.STATE_BUFFERING
         }
         openedAt = android.os.SystemClock.elapsedRealtime()
         Log.i("YTXTubeTime", "open ${item.id}")
@@ -358,6 +390,9 @@ class PlayerState(private val scope: CoroutineScope) {
                 val d = loaded
                 Log.i("YTXTubeTime", "details +${android.os.SystemClock.elapsedRealtime() - openedAt}ms")
                 details = d
+                if (current?.title.isNullOrBlank() && d.item.title.isNotBlank()) {
+                    current = d.item
+                }
                 refreshTracks()
 
                 if (!aspectFromFrames) d.aspect?.let { videoAspect = it }
@@ -399,7 +434,7 @@ class PlayerState(private val scope: CoroutineScope) {
             .setArtworkUri(item.thumbnail?.toUri())
             .apply {
                 if (localUri != null) {
-                    setExtras(android.os.Bundle().apply { putString("local_uri", localUri) })
+                    setExtras(Bundle().apply { putString("local_uri", localUri) })
                 }
             }
             .build()
@@ -434,6 +469,9 @@ class PlayerState(private val scope: CoroutineScope) {
     private fun replaceCurrent(player: MediaController, item: VideoItem, positionMs: Long) {
         swapping = true
         try {
+            if (!AutoPlaySettings.userLoopEnabled && player.repeatMode == Player.REPEAT_MODE_ONE) {
+                player.repeatMode = Player.REPEAT_MODE_OFF
+            }
             player.setMediaItem(mediaItemFor(item), positionMs)
             player.prepare()
         } finally {
@@ -445,6 +483,7 @@ class PlayerState(private val scope: CoroutineScope) {
         val player = controller ?: return
         known[item.id] = item
         if (current == null || player.mediaItemCount == 0) { open(item, expand = false); return }
+        removeAutoQueuedItems(player)
         player.addMediaItem(player.currentMediaItemIndex + 1, mediaItemFor(item))
         actionMessage = "Playing next"
         continueIfEnded(player)
@@ -462,6 +501,7 @@ class PlayerState(private val scope: CoroutineScope) {
         val player = controller ?: return
         known[item.id] = item
         if (current == null || player.mediaItemCount == 0) { open(item, expand = false); return }
+        removeAutoQueuedItems(player)
         player.addMediaItem(mediaItemFor(item))
         actionMessage = "Added to queue"
         continueIfEnded(player)
@@ -488,7 +528,10 @@ class PlayerState(private val scope: CoroutineScope) {
     private fun rebuildQueue() {
         val player = controller ?: return
         val from = player.currentMediaItemIndex + 1
-        queue = (from until player.mediaItemCount).map { i -> itemFor(player.getMediaItemAt(i)) }
+        queue = (from until player.mediaItemCount)
+            .map { i -> player.getMediaItemAt(i) }
+            .filter { it.mediaMetadata.extras?.getBoolean("auto_queued", false) != true }
+            .map { itemFor(it) }
         maybePreloadNext()
     }
 
@@ -510,7 +553,7 @@ class PlayerState(private val scope: CoroutineScope) {
         if (queue.isNotEmpty()) return queue.firstOrNull { it.id != currId }
         if (!autoPlayEnabled) return null
         val relList = details?.related.orEmpty()
-            .filter { it.id != currId && !it.isLive && it.id !in recentPlayedIds }
+            .filter { it.id != currId && !it.isLive && !AutoPlaySettings.isRecentlyPlayed(it.id) }
             .ifEmpty { details?.related.orEmpty().filter { it.id != currId && !it.isLive } }
         return relList.firstOrNull { it.channel.equals(curr.channel, ignoreCase = true) } ?: relList.firstOrNull()
     }
@@ -530,7 +573,7 @@ class PlayerState(private val scope: CoroutineScope) {
         val currId = curr.id
 
         val relList = details?.related.orEmpty()
-            .filter { it.id != currId && !it.isLive && it.id !in recentPlayedIds }
+            .filter { it.id != currId && !it.isLive && !AutoPlaySettings.isRecentlyPlayed(it.id) }
             .ifEmpty { details?.related.orEmpty().filter { it.id != currId && !it.isLive } }
 
         val immediateNext = relList.firstOrNull { it.channel.equals(curr.channel, ignoreCase = true) }
@@ -548,7 +591,7 @@ class PlayerState(private val scope: CoroutineScope) {
             try {
                 val fromDetails = withContext(Dispatchers.IO) {
                     runCatching { YouTube.details(currId).related }.getOrDefault(emptyList())
-                }.filter { it.id != currId && !it.isLive && it.id !in recentPlayedIds }
+                }.filter { it.id != currId && !it.isLive && !AutoPlaySettings.isRecentlyPlayed(it.id) }
 
                 var resolvedNext = fromDetails.firstOrNull { it.channel.equals(curr.channel, ignoreCase = true) }
                     ?: fromDetails.firstOrNull()
@@ -567,7 +610,7 @@ class PlayerState(private val scope: CoroutineScope) {
                         runCatching { YouTube.searchPage(query, null).videos }.getOrDefault(emptyList())
                     }.filter { it.id != currId && !it.isLive }
 
-                    resolvedNext = searchHits.firstOrNull { it.id !in recentPlayedIds }
+                    resolvedNext = searchHits.firstOrNull { !AutoPlaySettings.isRecentlyPlayed(it.id) }
                         ?: searchHits.firstOrNull()
                 }
 
@@ -998,7 +1041,10 @@ class PlayerState(private val scope: CoroutineScope) {
         bufferedMs = player.bufferedPosition.coerceAtLeast(0L)
         durationMs = player.duration.takeIf { it > 0 } ?: ((current?.durationSec ?: 0L) * 1000L)
         speed = player.playbackParameters.speed
-        loopEnabled = player.repeatMode == Player.REPEAT_MODE_ONE
+        if (!AutoPlaySettings.userLoopEnabled && player.repeatMode == Player.REPEAT_MODE_ONE) {
+            player.repeatMode = Player.REPEAT_MODE_OFF
+        }
+        loopEnabled = AutoPlaySettings.userLoopEnabled && player.repeatMode == Player.REPEAT_MODE_ONE
         maybePreloadNext()
 
         if (selectedSubtitleLanguage != null && activeCues.isNotEmpty()) {
@@ -1018,13 +1064,15 @@ class PlayerState(private val scope: CoroutineScope) {
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED) {
                 val p = controller ?: return
-                if (p.repeatMode == Player.REPEAT_MODE_ONE) return
+                if (AutoPlaySettings.userLoopEnabled) return
+                if (p.repeatMode == Player.REPEAT_MODE_ONE) {
+                    p.repeatMode = Player.REPEAT_MODE_OFF
+                }
                 if (p.currentMediaItemIndex + 1 < p.mediaItemCount) {
                     p.seekTo(p.currentMediaItemIndex + 1, 0L)
                     p.play()
-                } else if (autoPlayEnabled) {
-                    autoPlayNext()
                 }
+                // Background PlaybackService AutoNextController handles fetching & advancing when no item is queued
             }
         }
 
