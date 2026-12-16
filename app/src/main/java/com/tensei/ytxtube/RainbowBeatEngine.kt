@@ -1,12 +1,9 @@
 package com.tensei.ytxtube
 
 import android.media.audiofx.Visualizer
+import android.os.SystemClock
 import androidx.annotation.OptIn
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
@@ -23,18 +20,30 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+
+enum class RgbMoodProfile {
+    BASS_MUSIC,
+    LOFI_SLOW,
+    MOVIE_CINEMA,
+    NORMAL_VIDEO,
+}
 
 object BeatSyncBus {
     var isPlaying by mutableStateOf(false)
@@ -46,29 +55,48 @@ object BeatSyncBus {
     var bassKick by mutableFloatStateOf(0f)
         private set
 
+    var hueAngle by mutableFloatStateOf(0f)
+        private set
+
+    var moodProfile by mutableStateOf(RgbMoodProfile.NORMAL_VIDEO)
+        private set
+
     private var visualizer: Visualizer? = null
     private var attachedSessionId: Int = 0
 
     @Volatile
-    private var liveVisualizerActive = false
+    private var lastLiveFftMs: Long = 0L
 
     @Volatile
-    private var rawBassLevel = 0f
+    private var liveSubBass: Float = 0f
+
+    @Volatile
+    private var liveMidPunch: Float = 0f
 
     @OptIn(UnstableApi::class)
     fun attachToPlayer(player: ExoPlayer) {
         attachAudioSession(player.audioSessionId)
         updatePlayback(player.isPlaying)
+        classifyFromMediaItem(player.currentMediaItem)
 
         player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                classifyFromMediaItem(mediaItem)
+                attachAudioSession(player.audioSessionId)
+            }
+
             override fun onIsPlayingChanged(playing: Boolean) {
-                if (playing) attachAudioSession(player.audioSessionId)
+                if (playing) {
+                    attachAudioSession(player.audioSessionId)
+                    classifyFromMediaItem(player.currentMediaItem)
+                }
                 updatePlayback(playing)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     attachAudioSession(player.audioSessionId)
+                    classifyFromMediaItem(player.currentMediaItem)
                 } else if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
                     updatePlayback(false)
                 }
@@ -85,10 +113,66 @@ object BeatSyncBus {
         })
     }
 
+    private fun classifyFromMediaItem(mediaItem: MediaItem?) {
+        val id = mediaItem?.mediaId?.ifBlank { null }
+        val cachedInfo = id?.let { StreamCache.get(it) }
+        val title = (cachedInfo?.name ?: mediaItem?.mediaMetadata?.title?.toString()).orEmpty()
+        val artist = (cachedInfo?.uploaderName ?: mediaItem?.mediaMetadata?.artist?.toString()).orEmpty()
+        val durationSec = cachedInfo?.duration ?: 0L
+        val category = runCatching { cachedInfo?.category }.getOrNull().orEmpty()
+
+        moodProfile = detectProfile(title, artist, durationSec, category)
+    }
+
+    private fun detectProfile(
+        title: String,
+        artist: String,
+        durationSec: Long,
+        category: String,
+    ): RgbMoodProfile {
+        val text = "$title $artist $category".lowercase()
+
+        val lofiKeys = listOf(
+            "lofi", "lo-fi", "slowed", "reverb", "sad", "chill", "acoustic",
+            "unplugged", "instrumental", "piano", "flute", "relaxing", "sleep",
+            "ghazal", "sufi", "soulful", "heartbreak", "mashup", "aesthetic",
+        )
+        if (lofiKeys.any { it in text }) {
+            return RgbMoodProfile.LOFI_SLOW
+        }
+
+        val bassMusicKeys = listOf(
+            "dj", "remix", "bass", "boosted", "edm", "phonk", "trap", "hip hop",
+            "rap", "party", "club", "dance", "bhangra", "haryanvi", "bhojpuri",
+            "punjabi", "garba", "dhol", "official video", "official audio",
+            "lyrical", "song", "songs", "gane", "gaana", "music", "jukebox",
+            "nonstop", "ncs", "badshah", "honey singh", "diljit", "sidhu",
+            "karan aujla", "ap dhillon", "raftaar", "emiway", "mc stan",
+            "arijit", "jubin", "atif", "darshan", "shreya", "neha kakkar",
+        )
+        val isMusic = bassMusicKeys.any { it in text } || category.equals("Music", ignoreCase = true)
+
+        val movieKeys = listOf(
+            "full movie", "hindi movie", "south movie", "dubbed movie",
+            "bollywood movie", "hollywood movie", "web series", "episode",
+            "trailer", "teaser", "cinema", "film", "documentary",
+        )
+        if (!isMusic && (movieKeys.any { it in text } || durationSec >= 25 * 60L)) {
+            return RgbMoodProfile.MOVIE_CINEMA
+        }
+
+        if (isMusic) {
+            return RgbMoodProfile.BASS_MUSIC
+        }
+
+        return RgbMoodProfile.NORMAL_VIDEO
+    }
+
     fun updatePlayback(playing: Boolean) {
         isPlaying = playing
         if (!playing) {
-            rawBassLevel = 0f
+            liveSubBass = 0f
+            liveMidPunch = 0f
             beatEnergy = 0f
             bassKick = 0f
         }
@@ -114,16 +198,28 @@ object BeatSyncBus {
                             fft: ByteArray?,
                             samplingRate: Int,
                         ) {
-                            if (fft == null || fft.size < 16) return
-                            var bassSum = 0f
-                            val bins = minOf(8, fft.size / 2)
-                            for (i in 1 until bins) {
+                            if (fft == null || fft.size < 24) return
+                            var subSum = 0f
+                            for (i in 1..4) {
                                 val re = fft[i * 2].toFloat()
                                 val im = fft[i * 2 + 1].toFloat()
-                                bassSum += hypot(re, im)
+                                subSum += hypot(re, im)
                             }
-                            rawBassLevel = (bassSum / (bins * 95f)).coerceIn(0f, 1.4f)
-                            liveVisualizerActive = true
+                            var midSum = 0f
+                            for (i in 5..12) {
+                                val re = fft[i * 2].toFloat()
+                                val im = fft[i * 2 + 1].toFloat()
+                                midSum += hypot(re, im)
+                            }
+                            val subNorm = (subSum / (4f * 88f)).coerceIn(0f, 1.5f)
+                            val midNorm = (midSum / (8f * 75f)).coerceIn(0f, 1.3f)
+
+                            // Only trust Visualizer if actual non-silent audio signal is present
+                            if (subNorm > 0.018f || midNorm > 0.018f) {
+                                liveSubBass = subNorm
+                                liveMidPunch = midNorm
+                                lastLiveFftMs = SystemClock.elapsedRealtime()
+                            }
                         }
                     },
                     Visualizer.getMaxCaptureRate() / 2,
@@ -134,30 +230,83 @@ object BeatSyncBus {
             }
             visualizer = vis
         }.onFailure {
-            liveVisualizerActive = false
+            lastLiveFftMs = 0L
         }
     }
 
-    internal fun tickFrame(elapsedSec: Float) {
+    internal fun tickFrame(elapsedSec: Float, dtSec: Float) {
+        val profile = moodProfile
+
+        // Smooth hue rotation speed automatically adjusted by content mood
+        val degPerSec = when {
+            !isPlaying -> 18f
+            profile == RgbMoodProfile.BASS_MUSIC -> 88f + beatEnergy * 42f
+            profile == RgbMoodProfile.LOFI_SLOW -> 30f + beatEnergy * 10f
+            profile == RgbMoodProfile.MOVIE_CINEMA -> 20f
+            profile == RgbMoodProfile.NORMAL_VIDEO -> 42f
+            else -> 42f
+        }
+        hueAngle = (hueAngle + degPerSec * dtSec) % 360f
+
         if (!isPlaying) {
-            beatEnergy *= 0.85f
-            bassKick *= 0.80f
+            beatEnergy *= 0.88f
+            bassKick *= 0.82f
             return
         }
-        val target = if (liveVisualizerActive) {
-            rawBassLevel.coerceIn(0.15f, 1.25f)
+
+        val hasRealFft = (SystemClock.elapsedRealtime() - lastLiveFftMs) < 350L
+
+        val (targetEnergy, rawKick) = if (hasRealFft) {
+            val weighted = when (profile) {
+                RgbMoodProfile.BASS_MUSIC -> (liveSubBass * 0.82f + liveMidPunch * 0.35f).coerceIn(0.15f, 1.30f)
+                RgbMoodProfile.LOFI_SLOW -> (liveSubBass * 0.55f + liveMidPunch * 0.25f).coerceIn(0.12f, 0.72f)
+                RgbMoodProfile.MOVIE_CINEMA -> (liveSubBass * 0.45f).coerceIn(0.08f, 0.52f)
+                RgbMoodProfile.NORMAL_VIDEO -> (liveSubBass * 0.45f + liveMidPunch * 0.30f).coerceIn(0.10f, 0.65f)
+            }
+            val delta = (weighted - beatEnergy).coerceAtLeast(0f)
+            weighted to (delta * 2.8f).coerceIn(0f, 1f)
         } else {
-            val beatPhase = (elapsedSec * 2.15f) % 1f
-            val kick = (1f - beatPhase).coerceIn(0f, 1f).pow(3.2f)
-            val subWave = (sin(elapsedSec * 5.4f) * 0.5f + 0.5f) * 0.35f
-            val swell = (sin(elapsedSec * 1.7f + 1.1f) * 0.5f + 0.5f) * 0.30f
-            (0.28f + kick * 0.72f + subWave + swell).coerceIn(0.22f, 1.20f)
+            // Mood-matched natural rhythm synthesis when OEM restricts Visualizer
+            when (profile) {
+                RgbMoodProfile.BASS_MUSIC -> {
+                    // ~122 BPM punchy bass + groove syncopation
+                    val beatPos = (elapsedSec * 2.04f) % 1f
+                    val kick = (1f - beatPos).coerceIn(0f, 1f).pow(3.4f)
+                    val offBeat = sin(elapsedSec * PI.toFloat() * 4.08f).coerceAtLeast(0f).pow(2f) * 0.28f
+                    val energy = (0.28f + kick * 0.78f + offBeat).coerceIn(0.24f, 1.22f)
+                    energy to kick
+                }
+                RgbMoodProfile.LOFI_SLOW -> {
+                    // ~72 BPM slow, dreamy lo-fi wave
+                    val slowBeat = (elapsedSec * 1.20f) % 1f
+                    val softPulse = sin(slowBeat * PI.toFloat()).pow(2f) * 0.34f
+                    val warmDrift = (sin(elapsedSec * 1.3f) * 0.5f + 0.5f) * 0.18f
+                    val energy = (0.20f + softPulse + warmDrift).coerceIn(0.18f, 0.66f)
+                    energy to (softPulse * 0.75f)
+                }
+                RgbMoodProfile.MOVIE_CINEMA -> {
+                    // Ultra-calm cinema ambilight breathing
+                    val swell = (sin(elapsedSec * 0.85f) * 0.5f + 0.5f) * 0.22f
+                    val energy = (0.14f + swell).coerceIn(0.12f, 0.38f)
+                    energy to 0f
+                }
+                RgbMoodProfile.NORMAL_VIDEO -> {
+                    // Gentle, clean ambient motion for normal videos
+                    val wave = (sin(elapsedSec * 1.8f) * 0.5f + 0.5f) * 0.24f
+                    val energy = (0.18f + wave).coerceIn(0.15f, 0.48f)
+                    energy to (wave * 0.35f)
+                }
+            }
         }
 
-        val attack = if (target > beatEnergy) 0.48f else 0.16f
-        beatEnergy += (target - beatEnergy) * attack
-        val kickDelta = (target - beatEnergy).coerceAtLeast(0f)
-        bassKick = max(bassKick * 0.78f, (kickDelta * 2.4f).coerceIn(0f, 1f))
+        val smoothing = when (profile) {
+            RgbMoodProfile.BASS_MUSIC -> if (targetEnergy > beatEnergy) 0.52f else 0.18f
+            RgbMoodProfile.LOFI_SLOW -> 0.14f
+            RgbMoodProfile.MOVIE_CINEMA -> 0.08f
+            RgbMoodProfile.NORMAL_VIDEO -> 0.16f
+        }
+        beatEnergy += (targetEnergy - beatEnergy) * smoothing
+        bassKick = max(bassKick * 0.80f, rawKick)
     }
 
     fun releaseVisualizer() {
@@ -166,7 +315,7 @@ object BeatSyncBus {
             visualizer?.release()
         }
         visualizer = null
-        liveVisualizerActive = false
+        lastLiveFftMs = 0L
     }
 }
 
@@ -177,25 +326,27 @@ fun RainbowBeatEdgeOverlay(
     content: @Composable () -> Unit,
 ) {
     val playing = BeatSyncBus.isPlaying
+    val profile = BeatSyncBus.moodProfile
 
-    LaunchedEffect(playing) {
+    LaunchedEffect(playing, profile) {
         var elapsed = 0f
         while (isActive) {
-            BeatSyncBus.tickFrame(elapsed)
-            delay(24L)
-            elapsed += 0.024f
+            BeatSyncBus.tickFrame(elapsed, 0.025f)
+            delay(25L)
+            elapsed += 0.025f
         }
     }
 
-    val infinite = rememberInfiniteTransition(label = "rainbow_rgb_cycle")
-    val hueShift by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "rgb_hue_shift",
+    val intensityScale by animateFloatAsState(
+        targetValue = when {
+            !playing -> 0.32f
+            profile == RgbMoodProfile.BASS_MUSIC -> 1.0f
+            profile == RgbMoodProfile.LOFI_SLOW -> 0.68f
+            profile == RgbMoodProfile.MOVIE_CINEMA -> 0.42f
+            else -> 0.52f
+        },
+        animationSpec = tween(durationMillis = 650),
+        label = "rgb_profile_intensity",
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -205,24 +356,32 @@ fun RainbowBeatEdgeOverlay(
             val w = size.width
             val h = size.height
             val minDim = size.minDimension
-            val energy = if (playing) BeatSyncBus.beatEnergy.coerceIn(0.2f, 1.2f) else 0f
-            val kick = if (playing) BeatSyncBus.bassKick.coerceIn(0f, 1f) else 0f
+            val hue = BeatSyncBus.hueAngle
+            val energy = BeatSyncBus.beatEnergy.coerceIn(0f, 1.3f) * intensityScale
+            val kick = BeatSyncBus.bassKick.coerceIn(0f, 1f) * intensityScale
 
-            val sat = if (dark) 0.95f else 0.80f
-            val bright = if (dark) 1.0f else 0.92f
+            val sat = when {
+                profile == RgbMoodProfile.LOFI_SLOW && dark -> 0.80f
+                profile == RgbMoodProfile.LOFI_SLOW -> 0.68f
+                dark -> 0.94f
+                else -> 0.80f
+            }
+            val bright = if (dark) 1.0f else 0.93f
 
             fun rgbAt(offsetDeg: Float, alpha: Float): Color =
-                Color.hsv((hueShift + offsetDeg) % 360f, sat, bright, alpha.coerceIn(0f, 1f))
+                Color.hsv((hue + offsetDeg) % 360f, sat, bright, alpha.coerceIn(0f, 1f))
 
-            // 1. Charon kono (4 corners) par Beat-Reactive Rainbow Glow
-            val cornerAlpha = when {
-                playing && isAmoled -> 0.24f + energy * 0.26f + kick * 0.14f
-                playing && dark -> 0.20f + energy * 0.22f + kick * 0.12f
-                playing -> 0.14f + energy * 0.16f + kick * 0.08f
-                dark -> 0.09f
-                else -> 0.06f
+            // 1. Charon kono (4 corners) par ghoomti hui Rainbow RGB Circular Light
+            val baseCornerAlpha = when {
+                !playing && dark -> 0.08f
+                !playing -> 0.055f
+                isAmoled -> 0.14f + energy * 0.28f + kick * 0.14f
+                dark -> 0.12f + energy * 0.24f + kick * 0.12f
+                else -> 0.09f + energy * 0.17f + kick * 0.08f
             }
-            val cornerRadius = minDim * (if (playing) (0.44f + energy * 0.22f + kick * 0.10f) else 0.36f)
+            val cornerRadius = minDim * (0.34f + energy * 0.24f + kick * 0.11f)
+            val ringRadius = minDim * (0.14f + energy * 0.07f + kick * 0.04f)
+            val ringStroke = (2.2.dp.toPx() + energy * 3.2.dp.toPx() + kick * 2.dp.toPx())
 
             val corners = listOf(
                 Offset(0f, 0f) to 0f,
@@ -231,25 +390,7 @@ fun RainbowBeatEdgeOverlay(
                 Offset(0f, h) to 270f,
             )
 
-            corners.forEach { (center, degOffset) ->
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            rgbAt(degOffset, cornerAlpha),
-                            rgbAt(degOffset + 45f, cornerBaseAlphaOr(cornerAlpha)),
-                            Color.Transparent,
-                        ),
-                        center = center,
-                        radius = cornerRadius,
-                    ),
-                    radius = cornerRadius,
-                    center = center,
-                )
-            }
-
-            // 2. Charon edges par chalta hua Rainbow RGB Border
-            val centerPoint = Offset(w * 0.5f, h * 0.5f)
-            val spectrum = listOf(
+            val cornerSpectrum = listOf(
                 rgbAt(0f, 1f),
                 rgbAt(60f, 1f),
                 rgbAt(120f, 1f),
@@ -259,22 +400,56 @@ fun RainbowBeatEdgeOverlay(
                 rgbAt(360f, 1f),
             )
 
-            val outerStroke = if (playing) (5.dp.toPx() + energy * 7.dp.toPx() + kick * 4.dp.toPx()) else 3.dp.toPx()
-            val innerStroke = if (playing) (1.6.dp.toPx() + energy * 1.4.dp.toPx()) else 1.1.dp.toPx()
-            val edgeAlpha = when {
-                playing && dark -> (0.42f + energy * 0.38f).coerceAtMost(0.92f)
-                playing -> (0.30f + energy * 0.30f).coerceAtMost(0.75f)
-                dark -> 0.18f
-                else -> 0.13f
+            corners.forEachIndexed { idx, (center, degOffset) ->
+                // Soft radial Rainbow glow in each corner
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            rgbAt(degOffset, baseCornerAlpha),
+                            rgbAt(degOffset + 50f, baseCornerAlpha * 0.45f),
+                            Color.Transparent,
+                        ),
+                        center = center,
+                        radius = cornerRadius,
+                    ),
+                    radius = cornerRadius,
+                    center = center,
+                )
+
+                // Rotating Rainbow RGB circle ring in all 4 corners
+                val spinDir = if (idx % 2 == 0) 1f else -1f
+                rotate(degrees = hue * spinDir + degOffset, pivot = center) {
+                    drawCircle(
+                        brush = Brush.sweepGradient(
+                            colors = cornerSpectrum.map {
+                                it.copy(alpha = (baseCornerAlpha * 1.35f).coerceAtMost(0.85f))
+                            },
+                            center = center,
+                        ),
+                        radius = ringRadius,
+                        center = center,
+                        style = Stroke(width = ringStroke, cap = StrokeCap.Round),
+                    )
+                }
             }
 
+            // 2. Screen ke charon borders par smooth Rainbow RGB Edge Wave
+            val screenCenter = Offset(w * 0.5f, h * 0.5f)
+            val edgeAlpha = when {
+                !playing && dark -> 0.14f
+                !playing -> 0.10f
+                dark -> (0.22f + energy * 0.46f + kick * 0.16f).coerceAtMost(0.90f)
+                else -> (0.16f + energy * 0.34f + kick * 0.12f).coerceAtMost(0.72f)
+            }
+            val outerStroke = 2.5.dp.toPx() + energy * 6.5.dp.toPx() + kick * 3.5.dp.toPx()
+            val innerStroke = 1.0.dp.toPx() + energy * 1.4.dp.toPx()
             val inset = 1.dp.toPx()
             val screenCorner = CornerRadius(24.dp.toPx(), 24.dp.toPx())
 
             drawRoundRect(
                 brush = Brush.sweepGradient(
-                    colors = spectrum.map { it.copy(alpha = edgeAlpha * 0.42f) },
-                    center = centerPoint,
+                    colors = cornerSpectrum.map { it.copy(alpha = edgeAlpha * 0.38f) },
+                    center = screenCenter,
                 ),
                 topLeft = Offset.Zero,
                 size = size,
@@ -283,8 +458,8 @@ fun RainbowBeatEdgeOverlay(
             )
             drawRoundRect(
                 brush = Brush.sweepGradient(
-                    colors = spectrum.map { it.copy(alpha = edgeAlpha) },
-                    center = centerPoint,
+                    colors = cornerSpectrum.map { it.copy(alpha = edgeAlpha) },
+                    center = screenCenter,
                 ),
                 topLeft = Offset(inset, inset),
                 size = Size((w - inset * 2f).coerceAtLeast(1f), (h - inset * 2f).coerceAtLeast(1f)),
@@ -294,5 +469,3 @@ fun RainbowBeatEdgeOverlay(
         }
     }
 }
-
-private fun cornerBaseAlphaOr(alpha: Float): Float = alpha * 0.45f
