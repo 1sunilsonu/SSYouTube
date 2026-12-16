@@ -277,6 +277,7 @@ class PlayerState(private val scope: CoroutineScope) {
         runCatching { applyVideoTrack() }
         if (expand) expanded = true
         if (current?.id == item.id && error == null) {
+            WatchHistoryStore.record(item)
             seekTo(0L)
             controller?.play()
             return
@@ -309,6 +310,7 @@ class PlayerState(private val scope: CoroutineScope) {
         isMusicMode = false
         AudioOnly.set(false)
         AutoPlaySettings.recordPlayed(item.id)
+        WatchHistoryStore.record(item)
         if (startPlayback) {
             runCatching { controller?.pause() }
             isPlaying = false
@@ -393,6 +395,7 @@ class PlayerState(private val scope: CoroutineScope) {
                 if (current?.title.isNullOrBlank() && d.item.title.isNotBlank()) {
                     current = d.item
                 }
+                WatchHistoryStore.record(d.item)
                 refreshTracks()
 
                 if (!aspectFromFrames) d.aspect?.let { videoAspect = it }
@@ -1025,8 +1028,15 @@ class PlayerState(private val scope: CoroutineScope) {
             uploaded = null,
         )
         current = item
+        WatchHistoryStore.record(item)
         loadJob = safeScope.launch {
-            runCatching { YouTube.details(item.id) }.onSuccess { details = it; current = it.item; refreshTracks(); maybePreloadNext() }
+            runCatching { YouTube.details(item.id) }.onSuccess {
+                details = it
+                current = it.item
+                WatchHistoryStore.record(it.item)
+                refreshTracks()
+                maybePreloadNext()
+            }
         }
     }
 
@@ -1072,7 +1082,6 @@ class PlayerState(private val scope: CoroutineScope) {
                     p.seekTo(p.currentMediaItemIndex + 1, 0L)
                     p.play()
                 }
-                // Background PlaybackService AutoNextController handles fetching & advancing when no item is queued
             }
         }
 
@@ -1183,6 +1192,9 @@ fun rememberPlayerState(): PlayerState {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state = remember { PlayerState(scope) }
+    LaunchedEffect(context) {
+        WatchHistoryStore.init(context)
+    }
     DisposableEffect(context) {
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
