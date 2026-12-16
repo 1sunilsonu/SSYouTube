@@ -121,6 +121,7 @@ class PlaybackService : MediaSessionService() {
         player.addListener(SponsorSkipper(player))
         player.addListener(SpeedKeeper(player))
         player.addListener(AutoNextController(player))
+        BeatSyncBus.attachToPlayer(player)
 
         if (AudioOnly.enabled) {
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -147,6 +148,7 @@ class PlaybackService : MediaSessionService() {
     private var watchTime: WatchTimeReporter? = null
 
     override fun onDestroy() {
+        BeatSyncBus.releaseVisualizer()
         resumeSaver?.saveNow()
         watchTime?.finish()
         session?.run {
