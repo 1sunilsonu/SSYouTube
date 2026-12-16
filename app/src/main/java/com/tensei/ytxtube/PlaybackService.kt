@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -42,7 +43,9 @@ import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.YoutubeProgressiveDashManifestCreator
+import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.Stream
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
@@ -107,7 +110,7 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         player.setForegroundMode(true)
-        player.repeatMode = Player.REPEAT_MODE_OFF
+        player.repeatMode = if (AutoPlaySettings.userLoopEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
 
         val openApp = PendingIntent.getActivity(
             this, 0,
@@ -200,46 +203,82 @@ class PlaybackService : MediaSessionService() {
 private class AutoNextController(private val player: ExoPlayer) : Player.Listener {
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
-    private val recentIds = LinkedHashSet<String>()
     private var currentId: String? = null
     private var fetchingForId: String? = null
+    private var pendingPrequeue: Runnable? = null
     private var pendingAdvance: Runnable? = null
 
-    private fun rememberPlayed(id: String) {
-        recentIds.remove(id)
-        recentIds.add(id)
-        while (recentIds.size > 40) {
-            val oldest = recentIds.firstOrNull() ?: break
-            recentIds.remove(oldest)
+    override fun onRepeatModeChanged(repeatMode: Int) {
+        if (repeatMode == Player.REPEAT_MODE_ONE && !AutoPlaySettings.userLoopEnabled) {
+            player.repeatMode = Player.REPEAT_MODE_OFF
         }
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         val id = mediaItem?.mediaId?.ifBlank { null } ?: return
+        pendingPrequeue?.let(main::removeCallbacks)
+        pendingPrequeue = null
         pendingAdvance?.let(main::removeCallbacks)
         pendingAdvance = null
+
+        if (!AutoPlaySettings.userLoopEnabled && player.repeatMode == Player.REPEAT_MODE_ONE) {
+            player.repeatMode = Player.REPEAT_MODE_OFF
+        }
+
         if (id != currentId) {
             currentId = id
             fetchingForId = null
-            rememberPlayed(id)
-            if (player.repeatMode == Player.REPEAT_MODE_ONE) {
-                player.repeatMode = Player.REPEAT_MODE_OFF
+            AutoPlaySettings.recordPlayed(id)
+            if (AutoPlaySettings.enabled && !AutoPlaySettings.userLoopEnabled) {
+                schedulePrequeue(id)
             }
-        } else if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+        } else if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION && !AutoPlaySettings.userLoopEnabled) {
             player.repeatMode = Player.REPEAT_MODE_OFF
-            scheduleRelatedAdvance(id, delayMs = 0L)
+            if (AutoPlaySettings.enabled) {
+                scheduleRelatedAdvance(id, delayMs = 0L)
+            }
         }
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {
         if (playbackState != Player.STATE_ENDED) return
+        if (AutoPlaySettings.userLoopEnabled) return
+        if (player.repeatMode == Player.REPEAT_MODE_ONE) {
+            player.repeatMode = Player.REPEAT_MODE_OFF
+        }
         val endedId = player.currentMediaItem?.mediaId?.ifBlank { null } ?: return
-        if (player.hasNextMediaItem()) {
-            player.seekToNextMediaItem()
+        if (player.currentMediaItemIndex + 1 < player.mediaItemCount) {
+            player.seekTo(player.currentMediaItemIndex + 1, 0L)
             player.play()
             return
         }
-        scheduleRelatedAdvance(endedId, delayMs = 350L)
+        if (AutoPlaySettings.enabled) {
+            scheduleRelatedAdvance(endedId, delayMs = 150L)
+        }
+    }
+
+    private fun schedulePrequeue(forId: String) {
+        val task = Runnable {
+            if (!AutoPlaySettings.enabled || AutoPlaySettings.userLoopEnabled) return@Runnable
+            if (player.currentMediaItem?.mediaId != forId) return@Runnable
+            if (player.currentMediaItemIndex + 1 < player.mediaItemCount) return@Runnable
+            if (fetchingForId == forId) return@Runnable
+            fetchingForId = forId
+            io.execute {
+                val nextItem = runCatching { resolveNextRelated(forId) }.getOrNull()
+                main.post {
+                    if (fetchingForId == forId) fetchingForId = null
+                    if (nextItem == null) return@post
+                    if (!AutoPlaySettings.enabled || AutoPlaySettings.userLoopEnabled) return@post
+                    if (player.currentMediaItem?.mediaId != forId) return@post
+                    if (player.currentMediaItemIndex + 1 < player.mediaItemCount) return@post
+                    Log.i("YTXTube", "AutoNextController: pre-queued ${nextItem.mediaId} after $forId")
+                    player.addMediaItem(nextItem)
+                }
+            }
+        }
+        pendingPrequeue = task
+        main.postDelayed(task, 2_500L)
     }
 
     private fun scheduleRelatedAdvance(endedId: String, delayMs: Long) {
@@ -247,6 +286,11 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
         val task = Runnable {
             if (player.currentMediaItem?.mediaId != endedId) return@Runnable
             if (player.isPlaying && player.playbackState == Player.STATE_READY) return@Runnable
+            if (player.currentMediaItemIndex + 1 < player.mediaItemCount) {
+                player.seekTo(player.currentMediaItemIndex + 1, 0L)
+                player.play()
+                return@Runnable
+            }
             if (fetchingForId == endedId) return@Runnable
             fetchingForId = endedId
             io.execute {
@@ -270,29 +314,69 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
 
     private fun resolveNextRelated(endedId: String): MediaItem? {
         val info = StreamCache.getOrLoad(endedId)
+        if (info.streamType == StreamType.LIVE_STREAM || info.streamType == StreamType.AUDIO_LIVE_STREAM) {
+            return null
+        }
         val service = ServiceList.YouTube
         val candidates = info.relatedItems
             .filterIsInstance<StreamInfoItem>()
             .filter { it.streamType == StreamType.VIDEO_STREAM }
+
         val picked = candidates.firstOrNull { item ->
             val cid = runCatching { service.streamLHFactory.getId(item.url) }.getOrNull()
-            !cid.isNullOrBlank() && cid != endedId && cid !in recentIds
+            !cid.isNullOrBlank() && cid != endedId && !AutoPlaySettings.isRecentlyPlayed(cid)
         } ?: candidates.firstOrNull { item ->
             val cid = runCatching { service.streamLHFactory.getId(item.url) }.getOrNull()
             !cid.isNullOrBlank() && cid != endedId
-        } ?: return null
+        }
 
-        val nextId = runCatching { service.streamLHFactory.getId(picked.url) }.getOrNull() ?: return null
-        val nextInfo = StreamCache.getOrLoad(nextId)
+        val resolvedId: String
+        val resolvedTitle: String?
+        val resolvedArtist: String?
+        val resolvedThumb: String?
+
+        if (picked != null) {
+            resolvedId = runCatching { service.streamLHFactory.getId(picked.url) }.getOrNull() ?: return null
+            resolvedTitle = picked.name
+            resolvedArtist = picked.uploaderName
+            resolvedThumb = picked.thumbnails.maxByOrNull { it.width }?.url
+        } else {
+            val cleanTitle = info.name.orEmpty().replace(Regex("\\(.*?\\)|\\[.*?\\]"), "").trim().take(45)
+            val query = listOf(cleanTitle, info.uploaderName.orEmpty())
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+                .ifBlank { "trending songs india" }
+            val handler = service.searchQHFactory.fromQuery(query, listOf(YoutubeSearchQueryHandlerFactory.VIDEOS), "")
+            val searchItems = SearchInfo.getInfo(service, handler).relatedItems
+                .filterIsInstance<StreamInfoItem>()
+                .filter { it.streamType == StreamType.VIDEO_STREAM }
+            val fallbackItem = searchItems.firstOrNull { item ->
+                val cid = runCatching { service.streamLHFactory.getId(item.url) }.getOrNull()
+                !cid.isNullOrBlank() && cid != endedId && !AutoPlaySettings.isRecentlyPlayed(cid)
+            } ?: searchItems.firstOrNull { item ->
+                val cid = runCatching { service.streamLHFactory.getId(item.url) }.getOrNull()
+                !cid.isNullOrBlank() && cid != endedId
+            } ?: return null
+
+            resolvedId = runCatching { service.streamLHFactory.getId(fallbackItem.url) }.getOrNull() ?: return null
+            resolvedTitle = fallbackItem.name
+            resolvedArtist = fallbackItem.uploaderName
+            resolvedThumb = fallbackItem.thumbnails.maxByOrNull { it.width }?.url
+        }
+
+        val nextInfo = StreamCache.getOrLoad(resolvedId)
         Net.prewarmMediaConnection()
+        val thumbUri = (resolvedThumb ?: nextInfo.thumbnails.maxByOrNull { it.width }?.url)?.let(Uri::parse)
         return MediaItem.Builder()
-            .setMediaId(nextId)
-            .setUri(YouTube.watchUrl(nextId))
+            .setMediaId(resolvedId)
+            .setUri(YouTube.watchUrl(resolvedId))
             .setMediaMetadata(
                 MediaMetadata.Builder()
-                    .setTitle(picked.name ?: nextInfo.name)
-                    .setArtist(picked.uploaderName ?: nextInfo.uploaderName)
+                    .setTitle(resolvedTitle ?: nextInfo.name)
+                    .setArtist(resolvedArtist ?: nextInfo.uploaderName)
+                    .setArtworkUri(thumbUri)
                     .setMediaType(MediaMetadata.MEDIA_TYPE_VIDEO)
+                    .setExtras(Bundle().apply { putBoolean("auto_queued", true) })
                     .build(),
             )
             .build()
