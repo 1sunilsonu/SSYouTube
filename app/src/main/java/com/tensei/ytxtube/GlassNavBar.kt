@@ -378,10 +378,6 @@ fun LiquidBottomTabs(
                     scaleX = scale
                     scaleY = scale
                 }
-                .rainbowGlassBorder(
-                    dark = !isLightTheme,
-                    isAmoled = isAmoled,
-                )
                 .then(
                     if (glassSupported) {
                         Modifier
