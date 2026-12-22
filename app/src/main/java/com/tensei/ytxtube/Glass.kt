@@ -3,6 +3,7 @@ package com.tensei.ytxtube
 import android.app.ActivityManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -33,15 +34,27 @@ import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 
 object GlassQuality {
+    private fun checkRuntimeShaderSafe(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            runCatching { isRuntimeShaderSupported() }.getOrDefault(false)
+
     @Volatile
-    private var deviceSupports = isRuntimeShaderSupported()
+    private var deviceSupports = checkRuntimeShaderSafe()
 
     var effectsSupported by mutableStateOf(deviceSupports)
         private set
 
     fun init(context: Context) {
-        val am = context.getSystemService(ActivityManager::class.java)
-        deviceSupports = isRuntimeShaderSupported() && am?.isLowRamDevice != true
+        val am = runCatching { context.getSystemService(ActivityManager::class.java) }.getOrNull()
+        val hasEnoughRam = runCatching {
+            if (am == null) true
+            else {
+                val info = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(info)
+                info.totalMem <= 0L || info.totalMem >= 3_500_000_000L
+            }
+        }.getOrDefault(true)
+        deviceSupports = checkRuntimeShaderSafe() && am?.isLowRamDevice != true && hasEnoughRam
         effectsSupported = deviceSupports && GlassSettings.enabled
     }
 
@@ -60,14 +73,18 @@ object GlassSettings {
         private set
 
     fun init(context: Context) {
-        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).also { prefs = it }
-        enabled = p.getBoolean(KEY, true)
+        runCatching {
+            val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).also { prefs = it }
+            enabled = p.getBoolean(KEY, true)
+        }.onFailure {
+            enabled = false
+        }
         GlassQuality.setEnabled(enabled)
     }
 
     fun updateEnabled(value: Boolean) {
         enabled = value
-        prefs?.edit()?.putBoolean(KEY, value)?.apply()
+        runCatching { prefs?.edit()?.putBoolean(KEY, value)?.apply() }
         GlassQuality.setEnabled(value)
     }
 }
@@ -79,7 +96,7 @@ private val GlassSurfaceSheen = Brush.verticalGradient(
 )
 
 private val FallbackSurfaceSheen = Brush.verticalGradient(
-    0f to Color.White.copy(alpha = 0.18f),
+    0f to Color.White.copy(alpha = 0.14f),
     0.5f to Color.Transparent,
     1f to Color.Black.copy(alpha = 0.04f),
 )
@@ -130,10 +147,15 @@ fun glassSpec(
     chromaticAberration: Boolean = false,
 ): GlassSpec {
     val supported = GlassQuality.effectsSupported
-    return remember(shape, tint, blur, refractionHeight, refractionAmount, shadow, highlight, innerShadow, chromaticAberration, supported) {
+    val resolvedTint = when {
+        !tint.isSpecified -> Color.Transparent
+        supported || tint == Color.Transparent -> tint
+        else -> tint.copy(alpha = 1f)
+    }
+    return remember(shape, resolvedTint, blur, refractionHeight, refractionAmount, shadow, highlight, innerShadow, chromaticAberration, supported) {
         GlassSpec(
             shape = shape,
-            tint = if (supported) tint else tint.copy(alpha = 1f),
+            tint = resolvedTint,
             blur = blur.coerceAtMost(8.dp),
             refractionHeight = refractionHeight.coerceAtMost(14.dp),
             refractionAmount = refractionAmount.coerceAtMost(22.dp),
@@ -175,15 +197,15 @@ fun Modifier.liquidGlass(backdrop: Backdrop, spec: GlassSpec): Modifier =
         fallbackGlass(spec)
     }
 
-private fun Modifier.fallbackGlass(spec: GlassSpec): Modifier =
-    if (!GlassQuality.effectsSupported) {
-        this
-            .clip(spec.shape)
-            .background(spec.tint.copy(alpha = 1f))
-    } else {
-        this
-            .clip(spec.shape)
-            .background(spec.tint)
-            .drawBehind { drawRect(FallbackSurfaceSheen) }
-            .border(1.dp, Color.White.copy(alpha = 0.24f), spec.shape)
+private fun Modifier.fallbackGlass(spec: GlassSpec): Modifier {
+    val bg = when {
+        !spec.tint.isSpecified -> Color.Transparent
+        spec.tint == Color.Transparent -> Color.Transparent
+        else -> spec.tint.copy(alpha = 1f)
     }
+    return this
+        .clip(spec.shape)
+        .background(bg)
+        .drawBehind { drawRect(FallbackSurfaceSheen) }
+        .border(1.dp, Color.White.copy(alpha = 0.14f), spec.shape)
+}
