@@ -60,12 +60,16 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           validate-wrappers: false
+          cache-disabled: true
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
       - name: Build Release APK
-        run: ./gradlew assembleRelease
+        run: |
+          echo "=== Available org.jetbrains.kotlin.plugin.compose versions ==="
+          curl -fsSL https://repo1.maven.org/maven2/org/jetbrains/kotlin/plugin/compose/org.jetbrains.kotlin.plugin.compose.gradle.plugin/maven-metadata.xml | grep "<version>" | tail -n 15 || echo "Maven Central lookup failed"
+          ./gradlew assembleRelease --refresh-dependencies --stacktrace
 
       - name: Sign Release APK with Custom Key
         run: |
