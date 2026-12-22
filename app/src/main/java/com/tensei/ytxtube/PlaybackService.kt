@@ -43,13 +43,16 @@ import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.services.youtube.dashmanifestcreators.YoutubeProgressiveDashManifestCreator
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.Stream
+import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
 import java.io.ByteArrayInputStream
+import java.util.Locale
 import java.util.concurrent.Executors
 
 @OptIn(UnstableApi::class)
@@ -58,13 +61,20 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private val resolver = MoreExecutors.listeningDecorator(Executors.newFixedThreadPool(2))
 
+    private var resumeSaver: ResumeSaver? = null
+    private var watchTime: WatchTimeReporter? = null
+    private var sponsorSkipper: SponsorSkipper? = null
+    private var autoNextController: AutoNextController? = null
+    private var streamRecoverer: StreamRecoverer? = null
+
     override fun onCreate() {
         super.onCreate()
 
-        val heapBudget = (Runtime.getRuntime().maxMemory() / 3L)
+        // Cap buffer RAM safely so ColorOS/MIUI/low-RAM phones don't kill all-day background playback
+        val heapBudget = (Runtime.getRuntime().maxMemory() / 4L)
             .coerceAtMost(Int.MAX_VALUE.toLong())
             .toInt()
-        val targetBufferBytes = minOf(192 * 1024 * 1024, heapBudget)
+        val targetBufferBytes = minOf(64 * 1024 * 1024, heapBudget).coerceAtLeast(16 * 1024 * 1024)
 
         val sources = YouTubeMediaSourceFactory(this)
         val player = ExoPlayer.Builder(this, SyncedRenderersFactory(this))
@@ -90,8 +100,8 @@ class PlaybackService : MediaSessionService() {
             .setLoadControl(
                 DefaultLoadControl.Builder()
                     .setAllocator(DefaultAllocator(true, 64 * 1024))
-                    .setBufferDurationsMs(50_000, 75_000, 500, 1_500)
-                    .setBackBuffer(20_000, true)
+                    .setBufferDurationsMs(45_000, 75_000, 500, 1_500)
+                    .setBackBuffer(15_000, true)
                     .setTargetBufferBytes(targetBufferBytes)
                     .setPrioritizeTimeOverSizeThresholds(true)
                     .build(),
@@ -118,9 +128,12 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         player.setVideoFrameMetadataListener { _, releaseTimeNs, _, _ -> AvSync.onFrameReleased(releaseTimeNs) }
-        player.addListener(SponsorSkipper(player))
+        sponsorSkipper = SponsorSkipper(player).also(player::addListener)
         player.addListener(SpeedKeeper(player))
-        player.addListener(AutoNextController(player))
+        val autoNext = AutoNextController(player).also {
+            autoNextController = it
+            player.addListener(it)
+        }
         BeatSyncBus.attachToPlayer(player)
 
         if (AudioOnly.enabled) {
@@ -129,7 +142,13 @@ class PlaybackService : MediaSessionService() {
                 .build()
         }
 
-        player.addListener(StreamRecoverer(player, sources, resolver))
+        streamRecoverer = StreamRecoverer(
+            player = player,
+            sources = sources,
+            resolver = resolver,
+            onPermanentFailure = { failedId -> autoNext.advanceAfterError(failedId) },
+        ).also(player::addListener)
+
         resumeSaver = ResumeSaver(player).also(player::addListener)
         watchTime = WatchTimeReporter(player).also(player::addListener)
         session = MediaSession.Builder(this, player)
@@ -141,22 +160,32 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        pauseAllPlayersAndStopSelf()
+        // Keep playing continuously in background unless the user paused/stopped playback
+        val player = session?.player
+        val keepAlive = player != null &&
+            player.playWhenReady &&
+            player.mediaItemCount > 0 &&
+            player.playbackState != Player.STATE_IDLE &&
+            player.playbackState != Player.STATE_ENDED
+        if (!keepAlive) {
+            pauseAllPlayersAndStopSelf()
+        }
     }
-
-    private var resumeSaver: ResumeSaver? = null
-    private var watchTime: WatchTimeReporter? = null
 
     override fun onDestroy() {
         BeatSyncBus.releaseVisualizer()
         resumeSaver?.saveNow()
         watchTime?.finish()
+        watchTime?.release()
+        sponsorSkipper?.release()
+        autoNextController?.release()
+        streamRecoverer?.release()
         session?.run {
             player.release()
             release()
         }
         session = null
-        resolver.shutdown()
+        resolver.shutdownNow()
         super.onDestroy()
     }
 
@@ -205,10 +234,47 @@ class PlaybackService : MediaSessionService() {
 private class AutoNextController(private val player: ExoPlayer) : Player.Listener {
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
+
     private var currentId: String? = null
     private var fetchingForId: String? = null
     private var pendingPrequeue: Runnable? = null
     private var pendingAdvance: Runnable? = null
+
+    private data class Candidate(
+        val id: String,
+        val title: String,
+        val channel: String,
+        val thumbUrl: String?,
+        val durationSec: Long,
+        val fromRadioMix: Boolean,
+        val rank: Int,
+    )
+
+    private data class SeedProfile(
+        val id: String,
+        val title: String,
+        val channel: String,
+        val durationSec: Long,
+        val tokens: Set<String>,
+        val vibeTags: Set<String>,
+        val isMusicLike: Boolean,
+    )
+
+    private val lock = Any()
+    private var seedProfile: SeedProfile? = null
+    private var seedId: String? = null
+    private val radioMixQueue = ArrayDeque<Candidate>()
+    private val fetchedMixIds = HashSet<String>()
+    private val sessionPlayed = LinkedHashSet<String>()
+    private val recentChannels = ArrayDeque<String>()
+
+    fun release() {
+        pendingPrequeue?.let(main::removeCallbacks)
+        pendingPrequeue = null
+        pendingAdvance?.let(main::removeCallbacks)
+        pendingAdvance = null
+        io.shutdownNow()
+    }
 
     override fun onRepeatModeChanged(repeatMode: Int) {
         if (repeatMode == Player.REPEAT_MODE_ONE && !AutoPlaySettings.userLoopEnabled) {
@@ -227,14 +293,45 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
             player.repeatMode = Player.REPEAT_MODE_OFF
         }
 
+        val isAutoQueued = mediaItem.mediaMetadata.extras?.getBoolean("auto_queued", false) == true
+
+        // Keep playlist compact during all-day listening so RAM doesn't grow
+        val idx = player.currentMediaItemIndex
+        if (idx > 12) {
+            runCatching { player.removeMediaItems(0, idx - 8) }
+        }
+
         if (id != currentId) {
             currentId = id
             fetchingForId = null
             AutoPlaySettings.recordPlayed(id)
+
+            synchronized(lock) {
+                if (!isAutoQueued) {
+                    // User manually picked a new song/video -> lock new genre/vibe anchor here
+                    seedId = id
+                    seedProfile = null
+                    radioMixQueue.clear()
+                    fetchedMixIds.clear()
+                    recentChannels.clear()
+                } else if (seedId == null) {
+                    seedId = id
+                }
+                rememberPlayedLocked(id)
+                val artist = mediaItem.mediaMetadata.artist?.toString()?.trim()?.lowercase(Locale.ROOT)
+                if (!artist.isNullOrBlank()) {
+                    recentChannels.addLast(artist)
+                    while (recentChannels.size > 4) recentChannels.removeFirst()
+                }
+            }
+
             if (AutoPlaySettings.enabled && !AutoPlaySettings.userLoopEnabled) {
                 schedulePrequeue(id)
             }
-        } else if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION && !AutoPlaySettings.userLoopEnabled) {
+        } else if (
+            (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT || reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) &&
+            !AutoPlaySettings.userLoopEnabled
+        ) {
             player.repeatMode = Player.REPEAT_MODE_OFF
             if (AutoPlaySettings.enabled) {
                 scheduleRelatedAdvance(id, delayMs = 0L)
@@ -256,6 +353,29 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
         }
         if (AutoPlaySettings.enabled) {
             scheduleRelatedAdvance(endedId, delayMs = 150L)
+        }
+    }
+
+    fun advanceAfterError(failedId: String) {
+        main.post {
+            if (!AutoPlaySettings.enabled || AutoPlaySettings.userLoopEnabled) return@post
+            if (player.currentMediaItem?.mediaId != failedId) return@post
+            if (player.currentMediaItemIndex + 1 < player.mediaItemCount) {
+                player.seekTo(player.currentMediaItemIndex + 1, 0L)
+                player.prepare()
+                player.play()
+                return@post
+            }
+            scheduleRelatedAdvance(failedId, delayMs = 250L)
+        }
+    }
+
+    private fun rememberPlayedLocked(id: String) {
+        sessionPlayed.remove(id)
+        sessionPlayed.add(id)
+        while (sessionPlayed.size > 250) {
+            val first = sessionPlayed.firstOrNull() ?: break
+            sessionPlayed.remove(first)
         }
     }
 
@@ -290,6 +410,7 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
             if (player.isPlaying && player.playbackState == Player.STATE_READY) return@Runnable
             if (player.currentMediaItemIndex + 1 < player.mediaItemCount) {
                 player.seekTo(player.currentMediaItemIndex + 1, 0L)
+                player.prepare()
                 player.play()
                 return@Runnable
             }
@@ -304,7 +425,8 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
                     if (player.isPlaying && player.playbackState == Player.STATE_READY) return@post
                     Log.i("YTXTube", "AutoNextController: advancing from $endedId to ${nextItem.mediaId}")
                     player.repeatMode = Player.REPEAT_MODE_OFF
-                    player.setMediaItem(nextItem)
+                    player.addMediaItem(nextItem)
+                    player.seekTo(player.mediaItemCount - 1, 0L)
                     player.prepare()
                     player.play()
                 }
@@ -314,74 +436,379 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
         if (delayMs <= 0L) main.post(task) else main.postDelayed(task, delayMs)
     }
 
-    private fun resolveNextRelated(endedId: String): MediaItem? {
-        val info = StreamCache.getOrLoad(endedId)
-        if (info.streamType == StreamType.LIVE_STREAM || info.streamType == StreamType.AUDIO_LIVE_STREAM) {
+    private fun resolveNextRelated(currentVideoId: String): MediaItem? {
+        val currentInfo = StreamCache.getOrLoad(currentVideoId)
+        if (currentInfo.streamType == StreamType.LIVE_STREAM || currentInfo.streamType == StreamType.AUDIO_LIVE_STREAM) {
             return null
         }
+
         val service = ServiceList.YouTube
-        val candidates = info.relatedItems
+        val anchor: SeedProfile = synchronized(lock) {
+            if (seedProfile == null || seedId == currentVideoId) {
+                val built = buildProfile(currentVideoId, currentInfo)
+                if (seedProfile == null || seedId == currentVideoId) {
+                    seedProfile = built
+                    if (seedId == null) seedId = currentVideoId
+                }
+                built
+            } else {
+                seedProfile!!
+            }
+        }
+        val currentProfile = buildProfile(currentVideoId, currentInfo)
+
+        // 1. Official YouTube Radio Mix (RD<videoId>) - keeps same genre/era/artist vibe
+        ensureRadioMixPopulated(anchor.id, currentVideoId)
+
+        val playedSnapshot: Set<String>
+        val recentChSnapshot: List<String>
+        val mixSnapshot: List<Candidate>
+        synchronized(lock) {
+            playedSnapshot = HashSet(sessionPlayed)
+            recentChSnapshot = recentChannels.toList()
+            mixSnapshot = radioMixQueue.toList()
+        }
+
+        val pool = LinkedHashMap<String, Candidate>()
+
+        // Official Radio Mix candidates first
+        mixSnapshot.forEach { c ->
+            if (c.id != currentVideoId && !isAlreadyPlayed(c.id, playedSnapshot)) {
+                pool[c.id] = c
+            }
+        }
+
+        // Current video's YouTube related items
+        extractRelatedCandidates(currentInfo, fromRadioMix = false).forEach { c ->
+            if (c.id != currentVideoId && !isAlreadyPlayed(c.id, playedSnapshot)) {
+                pool.putIfAbsent(c.id, c)
+            }
+        }
+
+        // Seed video's cached related items to stop genre drift over long listening sessions
+        if (anchor.id != currentVideoId) {
+            StreamCache.get(anchor.id)?.let { seedInfo ->
+                extractRelatedCandidates(seedInfo, fromRadioMix = false).forEach { c ->
+                    if (c.id != currentVideoId && !isAlreadyPlayed(c.id, playedSnapshot)) {
+                        pool.putIfAbsent(c.id, c)
+                    }
+                }
+            }
+        }
+
+        // Rank all candidates by genre/era/mood/artist/duration match
+        val ranked = pool.values
+            .filterNot { isUnwantedShort(it, anchor) }
+            .sortedByDescending { scoreCandidate(it, anchor, currentProfile, recentChSnapshot) }
+            .toMutableList()
+
+        // 2. Genre-locked search fallback ONLY if both RD mix and related items ran dry
+        if (ranked.isEmpty()) {
+            val fallbackCandidates = fetchGenreLockedFallback(anchor, currentProfile, currentVideoId, playedSnapshot)
+            ranked.addAll(
+                fallbackCandidates
+                    .filterNot { isUnwantedShort(it, anchor) }
+                    .sortedByDescending { scoreCandidate(it, anchor, currentProfile, recentChSnapshot) },
+            )
+        }
+
+        // 3. Last resort: allow older played items from pool rather than stopping all-day playback
+        if (ranked.isEmpty()) {
+            val recycle = extractRelatedCandidates(currentInfo, fromRadioMix = false)
+                .filter { it.id != currentVideoId && !isUnwantedShort(it, anchor) }
+            ranked.addAll(recycle)
+        }
+
+        // Try top candidates in order so a single unavailable/blocked video never stops playback
+        for (picked in ranked.take(5)) {
+            val nextInfo = runCatching { StreamCache.getOrLoad(picked.id) }.getOrNull() ?: continue
+            if (nextInfo.streamType == StreamType.LIVE_STREAM || nextInfo.streamType == StreamType.AUDIO_LIVE_STREAM) {
+                continue
+            }
+            synchronized(lock) {
+                radioMixQueue.removeAll { it.id == picked.id }
+            }
+            Net.prewarmMediaConnection()
+            val thumbUri = (picked.thumbUrl ?: nextInfo.thumbnails.maxByOrNull { it.width }?.url)?.let(Uri::parse)
+            return MediaItem.Builder()
+                .setMediaId(picked.id)
+                .setUri(YouTube.watchUrl(picked.id))
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(picked.title.ifBlank { nextInfo.name })
+                        .setArtist(picked.channel.ifBlank { nextInfo.uploaderName })
+                        .setArtworkUri(thumbUri)
+                        .setMediaType(MediaMetadata.MEDIA_TYPE_VIDEO)
+                        .setExtras(Bundle().apply { putBoolean("auto_queued", true) })
+                        .build(),
+                )
+                .build()
+        }
+        return null
+    }
+
+    private fun ensureRadioMixPopulated(anchorId: String, currentVideoId: String) {
+        val targetMixId = synchronized(lock) {
+            val remaining = radioMixQueue.count { !isAlreadyPlayed(it.id, sessionPlayed) && it.id != currentVideoId }
+            if (remaining >= 4) return
+            when {
+                !fetchedMixIds.contains(anchorId) -> {
+                    fetchedMixIds.add(anchorId)
+                    anchorId
+                }
+                !fetchedMixIds.contains(currentVideoId) -> {
+                    fetchedMixIds.add(currentVideoId)
+                    currentVideoId
+                }
+                else -> return
+            }
+        }
+
+        val mixUrl = "https://www.youtube.com/watch?v=$targetMixId&list=RD$targetMixId"
+        val items = runCatching {
+            val playlist = PlaylistInfo.getInfo(ServiceList.YouTube, mixUrl)
+            playlist.relatedItems.filterIsInstance<StreamInfoItem>()
+        }.getOrNull().orEmpty()
+
+        if (items.isEmpty()) return
+
+        val service = ServiceList.YouTube
+        val extracted = items.mapIndexedNotNull { idx, item ->
+            if (item.streamType != StreamType.VIDEO_STREAM) return@mapIndexedNotNull null
+            val cid = runCatching { service.streamLHFactory.getId(item.url) }.getOrNull() ?: return@mapIndexedNotNull null
+            if (cid.isBlank()) return@mapIndexedNotNull null
+            Candidate(
+                id = cid,
+                title = item.name.orEmpty(),
+                channel = item.uploaderName.orEmpty(),
+                thumbUrl = item.thumbnails.maxByOrNull { it.width }?.url,
+                durationSec = item.duration,
+                fromRadioMix = true,
+                rank = idx,
+            )
+        }
+
+        synchronized(lock) {
+            val existing = radioMixQueue.mapTo(HashSet()) { it.id }
+            extracted.forEach { c ->
+                if (existing.add(c.id)) radioMixQueue.addLast(c)
+            }
+        }
+    }
+
+    private fun extractRelatedCandidates(info: StreamInfo, fromRadioMix: Boolean): List<Candidate> {
+        val service = ServiceList.YouTube
+        return info.relatedItems
             .filterIsInstance<StreamInfoItem>()
             .filter { it.streamType == StreamType.VIDEO_STREAM }
+            .mapIndexedNotNull { idx, item ->
+                val cid = runCatching { service.streamLHFactory.getId(item.url) }.getOrNull() ?: return@mapIndexedNotNull null
+                if (cid.isBlank()) return@mapIndexedNotNull null
+                Candidate(
+                    id = cid,
+                    title = item.name.orEmpty(),
+                    channel = item.uploaderName.orEmpty(),
+                    thumbUrl = item.thumbnails.maxByOrNull { it.width }?.url,
+                    durationSec = item.duration,
+                    fromRadioMix = fromRadioMix,
+                    rank = idx,
+                )
+            }
+    }
 
-        val picked = candidates.firstOrNull { item ->
-            val cid = runCatching { service.streamLHFactory.getId(item.url) }.getOrNull()
-            !cid.isNullOrBlank() && cid != endedId && !AutoPlaySettings.isRecentlyPlayed(cid)
-        } ?: candidates.firstOrNull { item ->
-            val cid = runCatching { service.streamLHFactory.getId(item.url) }.getOrNull()
-            !cid.isNullOrBlank() && cid != endedId
-        }
+    private fun fetchGenreLockedFallback(
+        anchor: SeedProfile,
+        current: SeedProfile,
+        currentVideoId: String,
+        playedSnapshot: Set<String>,
+    ): List<Candidate> {
+        val service = ServiceList.YouTube
+        val cleanTitle = anchor.title
+            .replace(Regex("\\(.*?\\)|\\[.*?\\]|\\|.*"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(40)
+        val vibeHint = anchor.vibeTags.take(2).joinToString(" ")
+        val query = listOf(cleanTitle, vibeHint, anchor.channel.take(24))
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .ifBlank { current.title.take(40) }
+        if (query.isBlank()) return emptyList()
 
-        val resolvedId: String
-        val resolvedTitle: String?
-        val resolvedArtist: String?
-        val resolvedThumb: String?
-
-        if (picked != null) {
-            resolvedId = runCatching { service.streamLHFactory.getId(picked.url) }.getOrNull() ?: return null
-            resolvedTitle = picked.name
-            resolvedArtist = picked.uploaderName
-            resolvedThumb = picked.thumbnails.maxByOrNull { it.width }?.url
-        } else {
-            val cleanTitle = info.name.orEmpty().replace(Regex("\\(.*?\\)|\\[.*?\\]"), "").trim().take(45)
-            val query = listOf(cleanTitle, info.uploaderName.orEmpty())
-                .filter { it.isNotBlank() }
-                .joinToString(" ")
-                .ifBlank { "trending songs india" }
+        return runCatching {
             val handler = service.searchQHFactory.fromQuery(query, listOf(YoutubeSearchQueryHandlerFactory.VIDEOS), "")
-            val searchItems = SearchInfo.getInfo(service, handler).relatedItems
+            SearchInfo.getInfo(service, handler).relatedItems
                 .filterIsInstance<StreamInfoItem>()
                 .filter { it.streamType == StreamType.VIDEO_STREAM }
-            val fallbackItem = searchItems.firstOrNull { item ->
-                val cid = runCatching { service.streamLHFactory.getId(item.url) }.getOrNull()
-                !cid.isNullOrBlank() && cid != endedId && !AutoPlaySettings.isRecentlyPlayed(cid)
-            } ?: searchItems.firstOrNull { item ->
-                val cid = runCatching { service.streamLHFactory.getId(item.url) }.getOrNull()
-                !cid.isNullOrBlank() && cid != endedId
-            } ?: return null
+                .mapIndexedNotNull { idx, item ->
+                    val cid = runCatching { service.streamLHFactory.getId(item.url) }.getOrNull() ?: return@mapIndexedNotNull null
+                    if (cid.isBlank() || cid == currentVideoId || isAlreadyPlayed(cid, playedSnapshot)) return@mapIndexedNotNull null
+                    Candidate(
+                        id = cid,
+                        title = item.name.orEmpty(),
+                        channel = item.uploaderName.orEmpty(),
+                        thumbUrl = item.thumbnails.maxByOrNull { it.width }?.url,
+                        durationSec = item.duration,
+                        fromRadioMix = false,
+                        rank = idx + 10,
+                    )
+                }
+        }.getOrDefault(emptyList())
+    }
 
-            resolvedId = runCatching { service.streamLHFactory.getId(fallbackItem.url) }.getOrNull() ?: return null
-            resolvedTitle = fallbackItem.name
-            resolvedArtist = fallbackItem.uploaderName
-            resolvedThumb = fallbackItem.thumbnails.maxByOrNull { it.width }?.url
+    private fun isAlreadyPlayed(id: String, playedSnapshot: Set<String>): Boolean =
+        playedSnapshot.contains(id) || AutoPlaySettings.isRecentlyPlayed(id)
+
+    private fun isUnwantedShort(candidate: Candidate, anchor: SeedProfile): Boolean {
+        val lower = candidate.title.lowercase(Locale.ROOT)
+        if (lower.contains("#shorts") || lower.contains("#short")) return true
+        // If user is watching normal songs/videos (>75s), skip Shorts-length clips
+        if (anchor.durationSec > 75L && candidate.durationSec in 1L..65L) return true
+        return false
+    }
+
+    private fun buildProfile(id: String, info: StreamInfo): SeedProfile {
+        val title = info.name.orEmpty()
+        val channel = info.uploaderName.orEmpty()
+        val tokens = tokenize("$title $channel")
+        val vibes = extractVibeTags(tokens)
+        val isMusic = vibes.any { it in MUSIC_VIBE_TAGS } ||
+            info.duration in 90L..600L && (
+                tokens.any { it in MUSIC_SIGNAL_WORDS } ||
+                    channel.lowercase(Locale.ROOT).let {
+                        it.contains("music") || it.contains("records") || it.contains("t-series") ||
+                            it.contains("saregamapa") || it.contains("saregama") || it.contains("tips") ||
+                            it.contains("vevo") || it.contains("zee") || it.contains("sony") ||
+                            it.contains("shemaroo") || it.contains("gaane") || it.contains("films")
+                    }
+                )
+        return SeedProfile(
+            id = id,
+            title = title,
+            channel = channel,
+            durationSec = info.duration,
+            tokens = tokens,
+            vibeTags = vibes,
+            isMusicLike = isMusic,
+        )
+    }
+
+    private fun scoreCandidate(
+        c: Candidate,
+        anchor: SeedProfile,
+        current: SeedProfile,
+        recentChannels: List<String>,
+    ): Int {
+        var score = 0
+
+        // Strong preference for official YouTube RD Radio Mix
+        if (c.fromRadioMix) {
+            score += 48 - (c.rank.coerceAtMost(20) * 2)
+        } else {
+            score += 24 - c.rank.coerceAtMost(20)
         }
 
-        val nextInfo = StreamCache.getOrLoad(resolvedId)
-        Net.prewarmMediaConnection()
-        val thumbUri = (resolvedThumb ?: nextInfo.thumbnails.maxByOrNull { it.width }?.url)?.let(Uri::parse)
-        return MediaItem.Builder()
-            .setMediaId(resolvedId)
-            .setUri(YouTube.watchUrl(resolvedId))
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(resolvedTitle ?: nextInfo.name)
-                    .setArtist(resolvedArtist ?: nextInfo.uploaderName)
-                    .setArtworkUri(thumbUri)
-                    .setMediaType(MediaMetadata.MEDIA_TYPE_VIDEO)
-                    .setExtras(Bundle().apply { putBoolean("auto_queued", true) })
-                    .build(),
-            )
-            .build()
+        val cTokens = tokenize("${c.title} ${c.channel}")
+        val cVibes = extractVibeTags(cTokens)
+
+        // Genre / era / language / mood lock against user's original seed video
+        val anchorVibeMatches = cVibes.count { it in anchor.vibeTags }
+        score += anchorVibeMatches * 24
+
+        val currentVibeMatches = cVibes.count { it in current.vibeTags }
+        score += currentVibeMatches * 10
+
+        // Shared artist / movie / topic keywords
+        val anchorWordOverlap = cTokens.count { it in anchor.tokens }
+        score += (anchorWordOverlap.coerceAtMost(5)) * 7
+
+        val currentWordOverlap = cTokens.count { it in current.tokens }
+        score += (currentWordOverlap.coerceAtMost(4)) * 4
+
+        // Penalize off-vibe non-music content (vlogs/news/pranks/gameplay) during music sessions
+        if (anchor.isMusicLike) {
+            if (cTokens.any { it in NON_MUSIC_NOISE_WORDS }) score -= 45
+            if (cTokens.any { it in MUSIC_SIGNAL_WORDS } || cVibes.isNotEmpty()) score += 12
+        }
+
+        // Duration band matching (keep songs with songs, jukeboxes with mixes)
+        val dur = c.durationSec
+        if (dur > 0L && anchor.durationSec > 0L) {
+            when {
+                anchor.durationSec in 90L..660L -> {
+                    when {
+                        dur in 90L..660L -> score += 16
+                        dur in 661L..1500L -> score += 2
+                        dur > 1800L -> score -= 28
+                    }
+                }
+                anchor.durationSec > 1200L -> {
+                    if (dur >= 600L) score += 14
+                }
+            }
+        }
+
+        // Channel affinity with mild anti-spam
+        val chLower = c.channel.trim().lowercase(Locale.ROOT)
+        if (chLower.isNotBlank()) {
+            val sameAsAnchor = chLower == anchor.channel.trim().lowercase(Locale.ROOT)
+            val recentRepeatCount = recentChannels.count { it == chLower }
+            if (sameAsAnchor && recentRepeatCount < 2) score += 10
+            if (recentRepeatCount >= 2) score -= 12 * recentRepeatCount
+        }
+
+        return score
+    }
+
+    private fun tokenize(text: String): Set<String> =
+        text.lowercase(Locale.ROOT)
+            .split(Regex("[^\\p{L}\\p{Nd}]+"))
+            .filter { it.length >= 2 && it !in STOP_WORDS }
+            .toSet()
+
+    private fun extractVibeTags(tokens: Set<String>): Set<String> =
+        tokens.filterTo(HashSet()) { it in KNOWN_VIBE_TAGS }
+
+    private companion object {
+        val STOP_WORDS = setOf(
+            "the", "and", "for", "with", "from", "this", "that", "your", "official",
+            "video", "full", "hd", "4k", "new", "best", "top", "superhit", "hit", "hits",
+            "latest", "status", "whatsapp", "lyrics", "lyrical", "audio", "ft", "feat",
+            "by", "in", "on", "of", "to", "ka", "ki", "ke", "se", "me", "hai", "ho",
+        )
+
+        val MUSIC_SIGNAL_WORDS = setOf(
+            "song", "songs", "gaana", "gaane", "geet", "music", "jukebox", "dj", "remix",
+            "lofi", "slowed", "reverb", "unplugged", "acoustic", "cover", "mashup",
+            "bhajan", "aarti", "chalisa", "mantra", "ghazal", "qawwali", "sufi", "rap",
+            "soundtrack", "ost", "album", "evergreen", "melody", "melodies",
+        )
+
+        val MUSIC_VIBE_TAGS = setOf(
+            "old", "retro", "classic", "evergreen", "60s", "70s", "80s", "90s", "2000s",
+            "bollywood", "hindi", "rajasthani", "marwadi", "marwari", "meena", "punjabi",
+            "haryanvi", "bhojpuri", "gujarati", "marathi", "tamil", "telugu", "kannada",
+            "malayalam", "bengali", "english", "lofi", "slowed", "remix", "dj", "jukebox",
+            "nonstop", "unplugged", "bhajan", "devotional", "aarti", "krishna", "shiv",
+            "hanuman", "ghazal", "qawwali", "sufi", "sad", "romantic", "love", "party",
+            "rap", "hiphop", "pop", "rock", "kishore", "lata", "rafi", "asha", "mukesh",
+            "udit", "alka", "kumar", "sanu", "sonu", "arijit", "shreya", "atif", "rahman",
+            "jagjit", "nusrat", "rahat", "sidhu", "karan", "diljit", "yo", "badshah",
+            "twinkle", "vaishnav", "geet", "folk",
+        )
+
+        val KNOWN_VIBE_TAGS = MUSIC_VIBE_TAGS + setOf(
+            "podcast", "comedy", "standup", "tech", "coding", "android", "kotlin",
+            "cricket", "football", "gaming", "minecraft", "bgmi", "pubg", "cooking",
+            "recipe", "news", "documentary", "motivation", "fitness", "workout",
+            "travel", "vlog", "anime", "movie", "movies", "cartoon", "kids",
+        )
+
+        val NON_MUSIC_NOISE_WORDS = setOf(
+            "vlog", "vlogs", "prank", "unboxing", "gameplay", "walkthrough", "reaction",
+            "news", "breaking", "interview", "debate", "tutorial", "review", "roast",
+            "bgmi", "pubg", "freefire", "minecraft",
+        )
     }
 }
 
@@ -398,59 +825,149 @@ private class StreamRecoverer(
     private val player: ExoPlayer,
     private val sources: MediaSource.Factory,
     private val resolver: java.util.concurrent.Executor,
+    private val onPermanentFailure: (String) -> Unit,
 ) : Player.Listener {
     private val main = Handler(Looper.getMainLooper())
     private var lastId: String? = null
     private var lastPositionMs = 0L
+    private var attemptsForCurrent = 0
+    private var pendingRetry: Runnable? = null
+
+    fun release() {
+        pendingRetry?.let(main::removeCallbacks)
+        pendingRetry = null
+    }
+
+    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        pendingRetry?.let(main::removeCallbacks)
+        pendingRetry = null
+        attemptsForCurrent = 0
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        if (isPlaying) {
+            StreamRecovery.recovering = null
+            StreamRecovery.failed = null
+        }
+    }
 
     override fun onPlayerError(error: PlaybackException) {
         val item = player.currentMediaItem ?: return
         if (item.localConfiguration?.uri?.scheme == "file") return
         val id = item.mediaId
-        val isLiveStream = !LiveHlsResolver.peek(id).isNullOrBlank()
-        if (!isLiveStream && error.errorCode != PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) return
+        if (id.isBlank()) return
 
-        val position = player.currentPosition
-        if (id == lastId && position < lastPositionMs + PROGRESS_MS) {
-            Log.w("YTXTube", "stream refused again for $id at ${position / 1000}s; giving up")
+        // Live stream fell behind live window -> jump to live edge immediately
+        if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+            player.seekToDefaultPosition()
+            player.prepare()
+            player.play()
             return
+        }
+
+        val isLiveStream = !LiveHlsResolver.peek(id).isNullOrBlank()
+        val recoverable = isLiveStream || isRecoverableError(error.errorCode)
+        if (!recoverable) {
+            Log.w("YTXTube", "non-recoverable playback error ${error.errorCode} for $id; advancing")
+            onPermanentFailure(id)
+            return
+        }
+
+        val position = player.currentPosition.coerceAtLeast(0L)
+        if (id != lastId || position >= lastPositionMs + PROGRESS_MS) {
+            attemptsForCurrent = 0
         }
         lastId = id
         lastPositionMs = position
-        Log.i("YTXTube", "stream error for $id; re-extracting and resuming")
+
+        if (attemptsForCurrent >= MAX_ATTEMPTS) {
+            Log.w("YTXTube", "stream failed $MAX_ATTEMPTS times for $id at ${position / 1000}s; skipping to next")
+            StreamRecovery.recovering = null
+            StreamRecovery.failed = id to YouTube.friendlyError(error)
+            onPermanentFailure(id)
+            return
+        }
+
+        val attempt = ++attemptsForCurrent
+        val delayMs = RETRY_DELAYS_MS.getOrElse(attempt - 1) { RETRY_DELAYS_MS.last() }
+        Log.i("YTXTube", "stream error (${error.errorCode}) for $id; retry $attempt/$MAX_ATTEMPTS in ${delayMs}ms")
         StreamRecovery.failed = null
         StreamRecovery.recovering = id
-        StreamCache.invalidate(id)
-        resolver.execute {
-            val result = runCatching { StreamCache.getOrLoad(id) }
-            main.post {
-                StreamRecovery.recovering = null
 
-                if (player.currentMediaItem?.mediaId != id || player.playerError == null) return@post
-                result
-                    .onSuccess { resume(item, if (isLiveStream) C.TIME_UNSET else position) }
-                    .onFailure {
-                        Log.w("YTXTube", "re-extracting $id failed", it)
-                        StreamRecovery.failed = id to YouTube.friendlyError(it)
+        pendingRetry?.let(main::removeCallbacks)
+        val task = Runnable {
+            if (player.currentMediaItem?.mediaId != id) {
+                StreamRecovery.recovering = null
+                return@Runnable
+            }
+            StreamCache.invalidate(id)
+            resolver.execute {
+                val result = runCatching {
+                    val info = StreamCache.getOrLoad(id)
+                    val live = info.streamType == StreamType.LIVE_STREAM || info.streamType == StreamType.AUDIO_LIVE_STREAM
+                    if (live) {
+                        LiveHlsResolver.resolve(id, info)
                     }
+                    info
+                }
+                main.post {
+                    if (player.currentMediaItem?.mediaId != id || player.playerError == null) {
+                        StreamRecovery.recovering = null
+                        return@post
+                    }
+                    result
+                        .onSuccess {
+                            StreamRecovery.recovering = null
+                            resume(item, if (isLiveStream) C.TIME_UNSET else position)
+                        }
+                        .onFailure { err ->
+                            Log.w("YTXTube", "re-extracting $id failed (attempt $attempt)", err)
+                            if (attemptsForCurrent >= MAX_ATTEMPTS) {
+                                StreamRecovery.recovering = null
+                                StreamRecovery.failed = id to YouTube.friendlyError(err)
+                                onPermanentFailure(id)
+                            } else {
+                                onPlayerError(error)
+                            }
+                        }
+                }
             }
         }
+        pendingRetry = task
+        main.postDelayed(task, delayMs)
+    }
+
+    private fun isRecoverableError(code: Int): Boolean = when (code) {
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+        PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+        PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+        PlaybackException.ERROR_CODE_TIMEOUT,
+        PlaybackException.ERROR_CODE_UNSPECIFIED -> true
+        else -> false
     }
 
     private fun resume(item: MediaItem, positionMs: Long) {
         val index = player.currentMediaItemIndex
+        if (index < 0 || index >= player.mediaItemCount) return
         player.addMediaSource(index + 1, sources.createMediaSource(item))
         player.removeMediaItem(index)
-        if (positionMs == C.TIME_UNSET) {
+        if (positionMs == C.TIME_UNSET || positionMs <= 0L) {
             player.seekToDefaultPosition(index)
         } else {
             player.seekTo(index, positionMs)
         }
         player.prepare()
+        player.play()
     }
 
     private companion object {
-        const val PROGRESS_MS = 30_000L
+        const val PROGRESS_MS = 20_000L
+        const val MAX_ATTEMPTS = 4
+        val RETRY_DELAYS_MS = longArrayOf(1_200L, 3_000L, 6_000L, 10_000L)
     }
 }
 
@@ -468,6 +985,11 @@ private class WatchTimeReporter(private val player: ExoPlayer) : Player.Listener
     private var stretchFrom: Long? = null
     private var pings = 0
     private val tick = Runnable { onTick() }
+
+    fun release() {
+        main.removeCallbacks(tick)
+        io.shutdownNow()
+    }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         val id = mediaItem?.mediaId?.ifBlank { null }
@@ -574,6 +1096,11 @@ private class SpeedKeeper(private val player: ExoPlayer) : Player.Listener {
 private class SponsorSkipper(private val player: ExoPlayer) : Player.Listener {
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
+
+    fun release() {
+        main.removeCallbacksAndMessages(null)
+        io.shutdownNow()
+    }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         val id = mediaItem?.mediaId?.takeIf { it.isNotBlank() } ?: return
