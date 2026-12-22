@@ -1,5 +1,6 @@
 package com.tensei.ytxtube
 
+import android.content.Context
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -63,6 +65,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -211,7 +214,7 @@ fun HomeScreen(
         scope.launch {
             runCatching { YouTube.liveFeed() }
                 .onSuccess { page ->
-                    liveVideos = page.videos
+                    liveVideos = page.videos.distinctBy { it.id }
                     liveNextToken = page.next
                 }
                 .onFailure { err ->
@@ -254,10 +257,10 @@ fun HomeScreen(
 
     val combinedLiveVideos = remember(liveVideos, lib.home.videos) {
         val homeLive = lib.home.videos.filter { it.isLive }
-        if (homeLive.isEmpty()) liveVideos
+        if (homeLive.isEmpty()) liveVideos.distinctBy { it.id }
         else {
-            val seen = homeLive.mapTo(HashSet()) { it.id }
-            homeLive + liveVideos.filter { seen.add(it.id) }
+            val seen = HashSet<String>()
+            (homeLive + liveVideos).filter { seen.add(it.id) }
         }
     }
 
@@ -731,7 +734,7 @@ fun LibraryScreen(
     var showAllHistory by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        WatchHistoryStore.init(context)
+        runCatching { WatchHistoryStore.init(context) }
     }
     LaunchedEffect(signedIn) {
         if (signedIn) {
@@ -743,11 +746,11 @@ fun LibraryScreen(
 
     val mergedHistoryVideos = remember(WatchHistoryStore.entries, lib.history.videos, signedIn) {
         val local = WatchHistoryStore.entries.map { it.video }
+        val seen = HashSet<String>()
         if (!signedIn || lib.history.videos.isEmpty()) {
-            local
+            local.filter { seen.add(it.id) }
         } else {
-            val seen = local.mapTo(HashSet()) { it.id }
-            local + lib.history.videos.filter { seen.add(it.id) }
+            (local + lib.history.videos).filter { seen.add(it.id) }
         }
     }
 
@@ -1014,11 +1017,10 @@ fun WatchHistoryScreen(
 
     val allEntries = remember(WatchHistoryStore.entries, remoteHistory) {
         val local = WatchHistoryStore.entries
-        if (remoteHistory.isEmpty()) local
-        else {
-            val seen = local.mapTo(HashSet()) { it.video.id }
-            local + remoteHistory.filter { seen.add(it.id) }.map { WatchHistoryEntry(it, 0L) }
-        }
+        val seen = HashSet<String>()
+        val dedupedLocal = local.filter { seen.add(it.video.id) }
+        if (remoteHistory.isEmpty()) dedupedLocal
+        else dedupedLocal + remoteHistory.filter { seen.add(it.id) }.map { WatchHistoryEntry(it, 0L) }
     }
 
     val filteredEntries = remember(allEntries, searchQuery) {
@@ -1198,7 +1200,7 @@ fun WatchHistoryScreen(
                                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
                                 )
                             }
-                            items(bucketItems, key = { "wh_${bucket.name}_${it.video.id}" }) { entry ->
+                            itemsIndexed(bucketItems, key = { idx, entry -> "wh_${bucket.name}_${idx}_${entry.video.id}" }) { _, entry ->
                                 val video = entry.video
                                 val meta = remember(video.channel, video.views, video.uploaded, video.isLive) {
                                     metaLine(video.channel, video.views, video.uploaded, video.isLive)
@@ -1457,7 +1459,11 @@ class SearchState(private val scope: CoroutineScope) {
             delay(200)
             if (ticket != suggestGeneration) return@launch
             suggestionsLoading = true
-            val fetched = runCatching { YouTube.searchSuggestions(text) }.getOrNull()
+            val fetched = runCatching { YouTube.searchSuggestions(text) }
+                .getOrNull()
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() }
+                ?.distinctBy { it.lowercase() }
             if (ticket == suggestGeneration) {
                 if (fetched != null) suggestions = fetched
                 suggestionsLoading = false
@@ -1469,7 +1475,7 @@ class SearchState(private val scope: CoroutineScope) {
         val q = (explicitQuery ?: query).trim()
         if (q.isEmpty()) return
         query = q
-        SearchHistory.add(q)
+        runCatching { SearchHistory.add(q) }
         suggestGeneration++
         suggestJob?.cancel()
         moreJob?.cancel()
@@ -1486,7 +1492,7 @@ class SearchState(private val scope: CoroutineScope) {
         job = scope.launch {
             runCatching { YouTube.richSearchPage(q, activeFilter) }
                 .onSuccess { page ->
-                    var combined = page.items
+                    var combined = page.items.distinctBy { it.key }
                     var token = page.next
                     if (combined.size < 14 && !token.isNullOrBlank()) {
                         runCatching { YouTube.richSearchPage(q, activeFilter, token) }.onSuccess { p2 ->
@@ -1499,9 +1505,11 @@ class SearchState(private val scope: CoroutineScope) {
                     nextPageToken = token
                     hasMore = !token.isNullOrBlank()
                     generation++
-                    StreamCache.prefetchAll(
-                        combined.filterIsInstance<YouTube.SearchResult.Video>().take(2).map { it.item.id },
-                    )
+                    runCatching {
+                        StreamCache.prefetchAll(
+                            combined.filterIsInstance<YouTube.SearchResult.Video>().take(2).map { it.item.id },
+                        )
+                    }
                 }
                 .onFailure { error = YouTube.friendlyError(it) }
             loading = false
@@ -1545,22 +1553,28 @@ fun SearchScreen(
     val context = LocalContext.current
     val openChannel = LocalChannelOpener.current
 
-    LaunchedEffect(Unit) { SearchHistory.init(context) }
+    LaunchedEffect(Unit) { runCatching { SearchHistory.init(context) } }
     fun showSearchKeyboard() {
         scope.launch {
-            delay(80)
-            runCatching { searchFocus.requestFocus() }
-            keyboard?.show()
+            runCatching {
+                withFrameNanos { }
+                delay(140)
+                searchFocus.requestFocus()
+                keyboard?.show()
+            }
         }
     }
     LaunchedEffect(Unit) { showSearchKeyboard() }
 
     fun submit(explicitQuery: String? = null) {
-        focus.clearFocus(force = true)
-        keyboard?.hide()
+        runCatching { focus.clearFocus(force = true) }
+        runCatching { keyboard?.hide() }
         view.postDelayed({
-            view.context.getSystemService(InputMethodManager::class.java)
-                ?.hideSoftInputFromWindow(view.windowToken, 0)
+            runCatching {
+                val token = view.windowToken ?: return@runCatching
+                val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(token, 0)
+            }
         }, 120)
         state.submit(explicitQuery)
     }
@@ -1667,11 +1681,16 @@ fun SearchScreen(
                 Box(Modifier.padding(top = if (!draft && state.results.isNotEmpty() && state.error == null) 0.dp else top)) {
                     when {
                         draft -> {
-                            val matchingHistory = SearchHistory.queries.filter {
-                                it.contains(state.query.trim(), ignoreCase = true)
+                            val matchingHistory = remember(SearchHistory.queries, state.query) {
+                                val trimmed = state.query.trim()
+                                SearchHistory.queries
+                                    .filter { it.contains(trimmed, ignoreCase = true) }
+                                    .distinctBy { it.lowercase() }
                             }
-                            val nonHistorySuggestions = state.suggestions.filterNot { s ->
-                                matchingHistory.any { it.equals(s, ignoreCase = true) }
+                            val nonHistorySuggestions = remember(state.suggestions, matchingHistory) {
+                                state.suggestions
+                                    .distinctBy { it.lowercase() }
+                                    .filterNot { s -> matchingHistory.any { it.equals(s, ignoreCase = true) } }
                             }
 
                             if (state.suggestionsLoading && state.suggestions.isEmpty() && matchingHistory.isEmpty()) {
@@ -1686,7 +1705,7 @@ fun SearchScreen(
                                 )
                             } else {
                                 LazyColumn(contentPadding = contentPadding) {
-                                    items(matchingHistory, key = { "hist-$it" }) { query ->
+                                    itemsIndexed(matchingHistory, key = { idx, q -> "hist-$idx-${q.lowercase()}" }) { _, query ->
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1719,7 +1738,7 @@ fun SearchScreen(
                                             }
                                         }
                                     }
-                                    items(nonHistorySuggestions, key = { "sug-$it" }) { suggestion ->
+                                    itemsIndexed(nonHistorySuggestions, key = { idx, s -> "sug-$idx-${s.lowercase()}" }) { _, suggestion ->
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1756,7 +1775,9 @@ fun SearchScreen(
                             action = { PillButton("Try again", { state.submit() }) },
                         )
                         state.submitted.isEmpty() -> {
-                            val history = SearchHistory.queries
+                            val history = remember(SearchHistory.queries) {
+                                SearchHistory.queries.distinctBy { it.lowercase() }
+                            }
                             if (history.isNotEmpty()) {
                                 LazyColumn(contentPadding = contentPadding) {
                                     item(key = "historyHeader") {
@@ -1788,7 +1809,7 @@ fun SearchScreen(
                                             }
                                         }
                                     }
-                                    items(history, key = { "hist-$it" }) { query ->
+                                    itemsIndexed(history, key = { idx, q -> "hist-empty-$idx-${q.lowercase()}" }) { _, query ->
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1836,10 +1857,13 @@ fun SearchScreen(
                             body = "No ${state.filter.label.lowercase()} matched “${state.submitted}”.",
                         )
                         else -> {
+                            val uniqueResults = remember(state.results) {
+                                state.results.distinctBy { it.key }
+                            }
                             val list = rememberScrollToTop(scrollToTop)
                             LaunchedEffect(state.generation, state.filter) { list.scrollToItem(0) }
                             LazyColumn(state = list, contentPadding = contentPadding.withTop(top)) {
-                                items(state.results, key = { it.key }) { result ->
+                                items(uniqueResults, key = { it.key }) { result ->
                                     when (result) {
                                         is YouTube.SearchResult.Video -> {
                                             VideoCard(result.item, onClick = {
@@ -1861,7 +1885,9 @@ fun SearchScreen(
                                                 playlist = result,
                                                 onClick = {
                                                     scope.launch {
-                                                        val first = YouTube.firstPlaylistVideo(result.url)
+                                                        val first = runCatching {
+                                                            YouTube.firstPlaylistVideo(result.url)
+                                                        }.getOrNull()
                                                         if (first != null) {
                                                             onOpen(first)
                                                         } else {
@@ -1878,8 +1904,8 @@ fun SearchScreen(
                                     }
                                 }
                                 if (state.hasMore || state.loadingMore) {
-                                    item(key = "load-more-${state.results.size}") {
-                                        LaunchedEffect(state.results.size, state.hasMore) {
+                                    item(key = "load-more-${uniqueResults.size}") {
+                                        LaunchedEffect(uniqueResults.size, state.hasMore) {
                                             if (state.hasMore && !state.loadingMore) state.loadMore()
                                         }
                                         Box(
