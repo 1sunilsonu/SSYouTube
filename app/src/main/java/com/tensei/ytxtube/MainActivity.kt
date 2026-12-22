@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -141,6 +142,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 object LiquidMiniPlayerPref {
     private const val PREFS_NAME = "mini_player_settings"
     private const val KEY_ENABLED = "liquid_mini_player"
@@ -151,20 +158,24 @@ object LiquidMiniPlayerPref {
     fun init(context: Context) {
         if (initialized) return
         initialized = true
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val fallback = runCatching { MiniPlayerSettings.useLiquidMiniPlayer }.getOrDefault(false)
-        val value = if (prefs.contains(KEY_ENABLED)) prefs.getBoolean(KEY_ENABLED, fallback) else fallback
-        enabled = value
-        syncLegacy(context, value)
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val fallback = runCatching { MiniPlayerSettings.useLiquidMiniPlayer }.getOrDefault(false)
+            val value = if (prefs.contains(KEY_ENABLED)) prefs.getBoolean(KEY_ENABLED, fallback) else fallback
+            enabled = value
+            syncLegacy(context, value)
+        }
     }
 
     fun set(context: Context, value: Boolean) {
         initialized = true
         enabled = value
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_ENABLED, value)
-            .apply()
+        runCatching {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_ENABLED, value)
+                .apply()
+        }
         syncLegacy(context, value)
     }
 
@@ -200,20 +211,24 @@ object PipPref {
     fun init(context: Context) {
         if (initialized) return
         initialized = true
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val fallback = runCatching { PipSettings.enabled }.getOrDefault(true)
-        val value = if (prefs.contains(KEY_ENABLED)) prefs.getBoolean(KEY_ENABLED, fallback) else fallback
-        enabled = value
-        syncLegacy(context, value)
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val fallback = runCatching { PipSettings.enabled }.getOrDefault(true)
+            val value = if (prefs.contains(KEY_ENABLED)) prefs.getBoolean(KEY_ENABLED, fallback) else fallback
+            enabled = value
+            syncLegacy(context, value)
+        }
     }
 
     fun set(context: Context, value: Boolean) {
         initialized = true
         enabled = value
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_ENABLED, value)
-            .apply()
+        runCatching {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_ENABLED, value)
+                .apply()
+        }
         syncLegacy(context, value)
     }
 
@@ -282,6 +297,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        GlassSettings.init(this)
+        GlassQuality.init(this)
         LiquidMiniPlayerPref.init(this)
         PipPref.init(this)
         SessionWarmup.init(this)
@@ -293,7 +310,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            runCatching { notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
         }
         val shouldPlayWelcome = savedInstanceState == null && !ColdStartSplashState.hasPlayed
         if (shouldPlayWelcome) {
@@ -339,7 +356,7 @@ class MainActivity : ComponentActivity() {
         if (!pip.supported) return
         val p = playerHolder
         if (p != null && p.isPlaying && !p.isMusicMode) {
-            pip.enter(p.videoAspect.takeIf { it > 0 } ?: (16f / 9f))
+            runCatching { pip.enter(p.videoAspect.takeIf { it > 0 } ?: (16f / 9f)) }
         }
     }
 
@@ -364,8 +381,12 @@ class MainActivity : ComponentActivity() {
     private fun enableHdrOutput() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         runCatching {
-            @Suppress("DEPRECATION")
-            val disp = display ?: return
+            val disp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager?.defaultDisplay
+            } ?: return
             if (disp.hdrCapabilities?.supportedHdrTypes?.isNotEmpty() == true) {
                 window.colorMode = android.content.pm.ActivityInfo.COLOR_MODE_HDR
             }
@@ -397,6 +418,10 @@ private val MiniGap = 8.dp
 @Composable
 fun YtxTubeApp() {
     val c = MaterialTheme.colorScheme
+    val appContext = LocalContext.current
+    val activity = remember(appContext) { appContext.findActivity() } ?: return
+    val mainActivity = activity as? MainActivity
+
     val player = rememberPlayerState()
     val scope = rememberCoroutineScope()
     val search = remember { SearchState(scope) }
@@ -411,14 +436,23 @@ fun YtxTubeApp() {
     var tab by rememberSaveable { mutableStateOf(Tab.Home) }
     var isShortsCommentsOpen by remember { mutableStateOf(false) }
 
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+
     LaunchedEffect(tab) { if (tab == Tab.Shorts && player.isPlaying) player.togglePlay() }
-    LaunchedEffect(openSearch) { if (openSearch) search.reset() }
+    LaunchedEffect(openSearch) {
+        if (openSearch) {
+            search.reset()
+        } else {
+            runCatching { focusManager.clearFocus(force = true) }
+            runCatching { keyboard?.hide() }
+        }
+    }
 
     var channelState by remember { mutableStateOf<ChannelState?>(null) }
     val playlistFeed = remember(openPlaylist?.id) { openPlaylist?.let { lib.playlistFeed(it.id) } }
     val updateState = remember { UpdateState(scope) }
     val appFlipRotation = remember { Animatable(0f) }
-    val appContext = LocalContext.current
 
     LaunchedEffect(Unit) {
         LiquidMiniPlayerPref.init(appContext)
@@ -445,21 +479,22 @@ fun YtxTubeApp() {
         miniOffsetY = 0f
     }
 
+    val glassEnabled = GlassQuality.effectsSupported
     val pageBackdrop = rememberLayerBackdrop()
     val playerBackdrop = rememberLayerBackdrop()
 
+    // Keep screen awake only when actively watching video (let screen turn off for all-day audio playback)
     val rootView = LocalView.current
-    DisposableEffect(player.isPlaying) {
-        rootView.keepScreenOn = player.isPlaying
+    val keepScreenAwake = player.isPlaying && !player.isMusicMode && !AudioOnly.enabled
+    DisposableEffect(keepScreenAwake) {
+        rootView.keepScreenOn = keepScreenAwake
         onDispose { rootView.keepScreenOn = false }
     }
 
-    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     LaunchedEffect(player.expanded) {
         if (player.expanded) {
-            focusManager.clearFocus(force = true)
-            keyboard?.hide()
+            runCatching { focusManager.clearFocus(force = true) }
+            runCatching { keyboard?.hide() }
         }
     }
 
@@ -504,8 +539,6 @@ fun YtxTubeApp() {
         bottom = navTop + (if (hasMini) MiniHeight + MiniGap else 0.dp) + 16.dp,
     )
 
-    val activity = LocalContext.current as Activity
-    val mainActivity = activity as? MainActivity
     val orientation = rememberOrientationController(activity)
     val playerOpen = player.current != null && player.expanded
 
@@ -609,7 +642,7 @@ fun YtxTubeApp() {
     BackHandler(enabled = !player.expanded && openAllSubscriptions && openChannel == null) { openAllSubscriptions = false }
     BackHandler(enabled = !player.expanded && tab != Tab.Home && openPlaylist == null && openChannel == null && !openAllSubscriptions) {
         if (tab == Tab.Shorts && isShortsPlaying && PipPref.enabled && pip.supported) {
-            val entered = pip.enter(9f / 16f)
+            val entered = runCatching { pip.enter(9f / 16f) }.getOrDefault(false)
             if (!entered) tab = Tab.Home
         } else {
             tab = Tab.Home
@@ -631,7 +664,7 @@ fun YtxTubeApp() {
         !openSearch && !signingIn && !showFullscreen && shortsEntry == null && !updateState.visible
     BackHandler(enabled = canHandleRootBack) {
         if (isVideoPlaying && PipPref.enabled && pip.supported) {
-            val entered = pip.enter(player.videoAspect.takeIf { it > 0 } ?: (16f / 9f))
+            val entered = runCatching { pip.enter(player.videoAspect.takeIf { it > 0 } ?: (16f / 9f)) }.getOrDefault(false)
             if (!entered) {
                 pip.updateAutoPip(false)
                 activity.moveTaskToBack(true)
@@ -709,7 +742,7 @@ fun YtxTubeApp() {
         CompositionLocalProvider(
             LocalVideoSurface provides if (pip.active) NoVideoSurface else sharedSurface,
             LocalPictureInPicture provides pip,
-            LocalGlassBackdrop provides pageBackdrop,
+            LocalGlassBackdrop provides if (glassEnabled) pageBackdrop else null,
             LocalVideoMenu provides { optionsFor = it },
             LocalChannelOpener provides { url ->
                 player.expanded = false
@@ -720,7 +753,7 @@ fun YtxTubeApp() {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .layerBackdrop(pageBackdrop)
+                    .then(if (glassEnabled) Modifier.layerBackdrop(pageBackdrop) else Modifier)
                     .background(c.surface)
                     .then(
                         if (appFlipRotation.value != 0f) {
@@ -943,10 +976,10 @@ fun YtxTubeApp() {
                             .pointerInput(Unit) {
                                 detectDragGestures { change, dragAmount ->
                                     change.consume()
-                                    val minX = -(screenW - cardWidthPx - 32.dp.toPx())
+                                    val minX = -(screenW - cardWidthPx - 32.dp.toPx()).coerceAtLeast(0f)
                                     val maxX = 0f
                                     miniOffsetX = (miniOffsetX + dragAmount.x).coerceIn(minX, maxX)
-                                    val minY = -(screenH - 240.dp.toPx())
+                                    val minY = -(screenH - 240.dp.toPx()).coerceAtLeast(0f)
                                     val maxY = 80.dp.toPx()
                                     miniOffsetY = (miniOffsetY + dragAmount.y).coerceIn(minY, maxY)
                                 }
@@ -1020,11 +1053,19 @@ fun YtxTubeApp() {
             }
 
             if (showFullscreen) {
-                Box(Modifier.fillMaxSize().layerBackdrop(playerBackdrop)) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .then(if (glassEnabled) Modifier.layerBackdrop(playerBackdrop) else Modifier),
+                ) {
                     FullscreenPlayer(player, onExit = { exitFullscreen() })
                 }
             } else if (showPlayer) {
-                Box(Modifier.fillMaxSize().layerBackdrop(playerBackdrop)) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .then(if (glassEnabled) Modifier.layerBackdrop(playerBackdrop) else Modifier),
+                ) {
                     PlayerScreen(
                         player, morph,
                         onOpen = player::open,
@@ -1314,7 +1355,7 @@ private fun NavPill(selected: Tab, onSelect: (Tab) -> Unit, modifier: Modifier =
                         .weight(1f)
                         .fillMaxHeight()
                         .clickable(interactionSource = interaction, indication = null) {
-                            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                            runCatching { view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK) }
                             onSelect(t)
                         },
                     shape = RoundedCornerShape(24.dp),
@@ -1450,8 +1491,8 @@ private fun SunilSonuLiquidGlassSplash() {
     val appIconBitmap = remember {
         runCatching {
             val drawable = context.packageManager.getApplicationIcon(context.applicationInfo)
-            val w = drawable.intrinsicWidth.coerceAtLeast(224)
-            val h = drawable.intrinsicHeight.coerceAtLeast(224)
+            val w = drawable.intrinsicWidth.coerceIn(128, 256)
+            val h = drawable.intrinsicHeight.coerceIn(128, 256)
             val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
             val canvas = android.graphics.Canvas(bmp)
             drawable.setBounds(0, 0, canvas.width, canvas.height)
@@ -1560,6 +1601,7 @@ private fun SunilSonuLiquidGlassSplash() {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
+            if (w < 4f || h < 4f) return@Canvas
             val cx = w * 0.5f
             val cy = h * 0.46f
 
@@ -1573,9 +1615,9 @@ private fun SunilSonuLiquidGlassSplash() {
                         Color.Transparent,
                     ),
                     center = Offset(cx - w * 0.14f + goldOffsetX, cy - h * 0.12f + goldOffsetY),
-                    radius = w * 0.65f,
+                    radius = (w * 0.65f).coerceAtLeast(1f),
                 ),
-                radius = w * 0.65f,
+                radius = (w * 0.65f).coerceAtLeast(1f),
                 center = Offset(cx - w * 0.14f + goldOffsetX, cy - h * 0.12f + goldOffsetY),
             )
 
@@ -1589,9 +1631,9 @@ private fun SunilSonuLiquidGlassSplash() {
                         Color.Transparent,
                     ),
                     center = Offset(cx + w * 0.16f + redOffsetX, cy + h * 0.14f + redOffsetY),
-                    radius = w * 0.72f,
+                    radius = (w * 0.72f).coerceAtLeast(1f),
                 ),
-                radius = w * 0.72f,
+                radius = (w * 0.72f).coerceAtLeast(1f),
                 center = Offset(cx + w * 0.16f + redOffsetX, cy + h * 0.14f + redOffsetY),
             )
 
@@ -1655,6 +1697,7 @@ private fun SunilSonuLiquidGlassSplash() {
                 ),
         ) {
             Canvas(modifier = Modifier.matchParentSize()) {
+                if (size.width < 4f || size.height < 4f) return@Canvas
                 val bandStart = size.width * shimmerShift
                 drawRect(
                     brush = Brush.linearGradient(
@@ -1682,6 +1725,7 @@ private fun SunilSonuLiquidGlassSplash() {
                     contentAlignment = Alignment.Center,
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
+                        if (size.minDimension < 4f) return@Canvas
                         val center = Offset(size.width / 2f, size.height / 2f)
                         val baseR = size.minDimension * 0.39f
 
