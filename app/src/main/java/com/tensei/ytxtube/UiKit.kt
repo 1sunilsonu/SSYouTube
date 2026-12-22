@@ -1,5 +1,6 @@
 package com.tensei.ytxtube
 
+import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -54,6 +55,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -92,6 +94,9 @@ class LobedShape(private val lobes: Int, private val depth: Float) : Shape {
     private var cachedOutline: Outline? = null
 
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        if (size.width < 1f || size.height < 1f) {
+            return Outline.Rectangle(Rect.Zero)
+        }
         if (size == cachedSize) {
             cachedOutline?.let { return it }
         }
@@ -121,6 +126,9 @@ private val ScreenHeaderHorizontal = 16.dp
 
 /** GPU-cached 3D Convex Water Droplet Lens for circular header buttons (Search, Profile, Back). */
 internal fun Modifier.waterDropletCircle(isLightTheme: Boolean): Modifier = drawWithCache {
+    if (size.width < 1f || size.height < 1f) {
+        return@drawWithCache onDrawBehind {}
+    }
     val radius = size.height / 2f
     val corner = CornerRadius(radius, radius)
     val minDim = size.minDimension.coerceAtLeast(1f)
@@ -141,7 +149,7 @@ internal fun Modifier.waterDropletCircle(isLightTheme: Boolean): Modifier = draw
             Color.Transparent,
         ),
         center = Offset(size.width * 0.30f, size.height * 0.24f),
-        radius = minDim * 0.52f,
+        radius = (minDim * 0.52f).coerceAtLeast(1f),
     )
 
     val bottomCausticGlow = Brush.radialGradient(
@@ -151,7 +159,7 @@ internal fun Modifier.waterDropletCircle(isLightTheme: Boolean): Modifier = draw
             Color.Transparent,
         ),
         center = Offset(size.width * 0.54f, size.height * 0.84f),
-        radius = minDim * 0.45f,
+        radius = (minDim * 0.45f).coerceAtLeast(1f),
     )
 
     val outerRimBrush = Brush.verticalGradient(
@@ -266,10 +274,11 @@ fun BrandMark() {
     Canvas(modifier = Modifier.size(width = 34.dp, height = 25.dp)) {
         val w = size.width
         val h = size.height
+        if (w < 4f || h < 4f) return@Canvas
         val corner = CornerRadius(7.5.dp.toPx(), 7.5.dp.toPx())
         val pad = 1.6.dp.toPx()
         val rectTopLeft = Offset(pad, pad)
-        val rectSize = Size(w - pad * 2f, h - pad * 2f)
+        val rectSize = Size((w - pad * 2f).coerceAtLeast(1f), (h - pad * 2f).coerceAtLeast(1f))
 
         // Outer neon red ambient glow
         drawRoundRect(
@@ -280,7 +289,7 @@ fun BrandMark() {
                     Color.Transparent,
                 ),
                 center = Offset(w * 0.5f, h * 0.5f),
-                radius = w * 0.65f,
+                radius = (w * 0.65f).coerceAtLeast(1f),
             ),
             topLeft = Offset.Zero,
             size = size,
@@ -429,8 +438,10 @@ fun Modifier.prefetchOnPress(videoId: String): Modifier = pointerInput(videoId) 
                 break
             }
             if (!change.pressed || change.uptimeMillis - down.uptimeMillis >= 70L) {
-                StreamCache.prefetch(videoId, fromUserTap = true)
-                Net.prewarmMediaConnection()
+                runCatching {
+                    StreamCache.prefetch(videoId, fromUserTap = true)
+                    Net.prewarmMediaConnection()
+                }
                 break
             }
         }
@@ -453,14 +464,15 @@ fun Thumbnail(url: String?, modifier: Modifier = Modifier, radius: Int = 22, vid
             else -> url
         }
     }
-    val request = remember(resolvedUrl, context) {
+    val allowHwBitmaps = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val request = remember(resolvedUrl, context, allowHwBitmaps) {
         resolvedUrl?.let {
             ImageRequest.Builder(context)
                 .data(it)
                 .size(640, 360)
                 .precision(Precision.INEXACT)
                 .crossfade(false)
-                .allowHardware(true)
+                .allowHardware(allowHwBitmaps)
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .diskCachePolicy(CachePolicy.ENABLED)
                 .build()
@@ -547,14 +559,15 @@ fun ChannelAvatar(
         (size.dp.value * density.density * 2f).roundToInt().coerceIn(88, 240)
     }
     val model = remember(url, minPx) { url?.let { sharpenChannelAvatarUrl(normalizeChannelAvatarUrl(it), minPx) } }
-    val request = remember(model, context) {
+    val allowHwBitmaps = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val request = remember(model, context, allowHwBitmaps) {
         model?.let {
             ImageRequest.Builder(context)
                 .data(it)
                 .size(160, 160)
                 .precision(Precision.INEXACT)
                 .crossfade(false)
-                .allowHardware(true)
+                .allowHardware(allowHwBitmaps)
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .diskCachePolicy(CachePolicy.ENABLED)
                 .build()
@@ -613,11 +626,11 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
                 interactionSource = null,
                 indication = null,
                 onLongClick = {
-                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    runCatching { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
                     menu(video)
                 },
                 onClick = {
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    runCatching { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
                     onClick()
                 },
             )
@@ -648,7 +661,7 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
             Box(
                 modifier = if (video.channelUrl != null) {
                     Modifier.clickable(interactionSource = null, indication = null) {
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        runCatching { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
                         video.channelUrl?.let(openChannel)
                     }
                 } else {
@@ -681,7 +694,7 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
                 modifier = Modifier
                     .size(38.dp)
                     .clickable(interactionSource = null, indication = null) {
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        runCatching { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
                         menu(video)
                     },
                 contentAlignment = Alignment.Center,
@@ -713,11 +726,11 @@ fun VideoRow(video: VideoItem, onClick: () -> Unit, trailing: (@Composable () ->
                 interactionSource = null,
                 indication = null,
                 onLongClick = {
-                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    runCatching { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
                     menu(video)
                 },
                 onClick = {
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    runCatching { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
                     onClick()
                 },
             )
