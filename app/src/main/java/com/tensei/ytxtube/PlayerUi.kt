@@ -6,13 +6,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -90,7 +85,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -102,7 +96,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -134,9 +127,6 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.LayerBackdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
@@ -168,12 +158,7 @@ internal const val AudioStageAspect = 2.5f
 
 private const val DetailsFadeStart = 0.55f
 
-private val LocalPlayerGlowBackdrop = staticCompositionLocalOf<Backdrop?> { null }
-
-/**
- * Isolated GPU-only ambient glow layer.
- * Reads animation state ONLY inside drawBehind so LazyColumn & PlayerScreen NEVER recompose on animation ticks.
- */
+/** Zero-overhead static GPU ambient tint (no infinite 120fps redraws or offscreen layer capture while scrolling). */
 @Composable
 private fun PlayerAmbientBackground(
     morph: PlayerMorph,
@@ -185,67 +170,29 @@ private fun PlayerAmbientBackground(
     isMusicMode: Boolean,
     stageAspect: Float,
     top: Dp,
-    backdrop: LayerBackdrop,
 ) {
-    val glassEnabled = GlassQuality.effectsSupported
-    val ambientColorState = animateColorAsState(dominantColor, tween(600), label = "ambient")
-    val driftState = if (glassEnabled && !isAmoled && !isMusicMode) {
-        rememberInfiniteTransition(label = "ambientDrift").animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(14_000, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "ambientDriftValue",
-        )
-    } else {
-        null
-    }
-
+    val ambientColorState = animateColorAsState(dominantColor, tween(500), label = "ambient")
     Box(
         Modifier
             .fillMaxSize()
-            .then(if (glassEnabled) Modifier.layerBackdrop(backdrop) else Modifier)
             .drawBehind {
                 val p = morph.progress.value
                 drawRect(lerpColor(miniColor, pageColor, ramp(p, 0f, 0.6f)))
-            }
-            .drawBehind {
-                if (isAmoled || !glassEnabled || isMusicMode || size.width < 10f || size.height < 10f) return@drawBehind
+                if (isAmoled || isMusicMode || size.width < 10f || size.height < 10f) return@drawBehind
                 val ambientColor = ambientColorState.value
-                val ambientDrift = driftState?.value ?: 0.5f
-                val topStrength = if (isDark) 0.35f else 0.24f
-                val bodyStrength = if (isDark) 0.26f else 0.18f
+                val bodyStrength = if (isDark) 0.24f else 0.16f
                 val aspect = stageAspect.coerceAtLeast(0.5f)
-                val topRadius = (size.width * 0.95f).coerceAtLeast(10f)
-                drawRect(
-                    Brush.radialGradient(
-                        colors = listOf(ambientColor.copy(alpha = topStrength), Color.Transparent),
-                        center = Offset(size.width * (0.2f + 0.6f * ambientDrift), 0f),
-                        radius = topRadius,
-                    ),
-                )
-                val startY = top.toPx() + (size.width / aspect * 0.4f).coerceAtLeast(0f)
-                val glowReach = minOf(size.height * 0.58f, size.width * 1.35f).coerceAtLeast(startY + 50f)
+                val startY = top.toPx() + (size.width / aspect * 0.35f).coerceAtLeast(0f)
+                val glowReach = minOf(size.height * 0.55f, size.width * 1.25f).coerceAtLeast(startY + 50f)
                 drawRect(
                     Brush.verticalGradient(
                         colors = listOf(
-                            ambientColor.copy(alpha = bodyStrength * 0.85f),
-                            ambientColor.copy(alpha = bodyStrength * 0.65f),
-                            ambientColor.copy(alpha = bodyStrength * 0.25f),
+                            ambientColor.copy(alpha = bodyStrength),
+                            ambientColor.copy(alpha = bodyStrength * 0.45f),
                             Color.Transparent,
                         ),
                         startY = startY,
                         endY = glowReach,
-                    ),
-                )
-                val bottomRadius = (size.width * 0.85f).coerceAtLeast(10f)
-                drawRect(
-                    Brush.radialGradient(
-                        colors = listOf(ambientColor.copy(alpha = bodyStrength * 0.7f), Color.Transparent),
-                        center = Offset(size.width * (0.85f - 0.7f * ambientDrift), top.toPx() + size.width / aspect + 100f),
-                        radius = bottomRadius,
                     ),
                 )
             }
@@ -311,193 +258,140 @@ fun PlayerScreen(
         isDark -> Color(0xFF1A1A1E)
         else -> Color(0xFFFFFFFF)
     }
-    val glassEnabled = GlassQuality.effectsSupported
-    val playerGlowBackdrop = rememberLayerBackdrop()
 
-    CompositionLocalProvider(LocalPlayerGlowBackdrop provides if (glassEnabled) playerGlowBackdrop else null) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val g = morph.geometry ?: return@graphicsLayer
-                    val p = morph.progress.value
-                    val full = Rect(Offset.Zero, size)
-                    val frame = Rect(
-                        lerpF(g.miniCard.left, full.left, p), lerpF(g.miniCard.top, full.top, p),
-                        lerpF(g.miniCard.right, full.right, p), lerpF(g.miniCard.bottom, full.bottom, ramp(p, 0.3f)),
-                    )
-                    shape = RoundRectClip(frame, lerpF(g.miniRadius, 0f, p.coerceIn(0f, 1f)))
-                    clip = true
-                }
-                .then(if (interactive) Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } } else Modifier),
-        ) {
-            PlayerAmbientBackground(
-                morph = morph,
-                dominantColor = dominantColor,
-                isDark = isDark,
-                isAmoled = isAmoled,
-                pageColor = pageColor,
-                miniColor = miniColor,
-                isMusicMode = state.isMusicMode,
-                stageAspect = state.stageAspect,
-                top = top,
-                backdrop = playerGlowBackdrop,
-            )
-
-            ActionMessage(state, Modifier.align(Alignment.BottomCenter).zIndex(1f).padding(bottom = bottom + 24.dp))
-            if (state.isMusicMode) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer {
                 val p = morph.progress.value
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            alpha = ramp(p, 0.35f)
-                            translationY = lerpF(48f, 0f, ramp(p, 0.35f))
-                        }
-                ) {
-                    BitChordMusicPlayer(
-                        state = state,
-                        onCollapse = onCollapse,
-                        dominantColor = dominantColor,
-                        top = top,
-                        bottom = bottom,
-                    )
+                // Skip expensive custom RoundRectClip when fully expanded (prevents full-screen offscreen clip during scroll)
+                if (p >= 0.999f) {
+                    clip = false
+                    return@graphicsLayer
                 }
-            } else {
-                val screenConfig = androidx.compose.ui.platform.LocalConfiguration.current
-                val isWide = TvMode.isTv || screenConfig.screenWidthDp >= 640
-                val listState = rememberLazyListState()
+                val g = morph.geometry ?: return@graphicsLayer
+                val full = Rect(Offset.Zero, size)
+                val frame = Rect(
+                    lerpF(g.miniCard.left, full.left, p), lerpF(g.miniCard.top, full.top, p),
+                    lerpF(g.miniCard.right, full.right, p), lerpF(g.miniCard.bottom, full.bottom, ramp(p, 0.3f)),
+                )
+                shape = RoundRectClip(frame, lerpF(g.miniRadius, 0f, p.coerceIn(0f, 1f)))
+                clip = true
+            }
+            .then(if (interactive) Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } } else Modifier),
+    ) {
+        PlayerAmbientBackground(
+            morph = morph,
+            dominantColor = dominantColor,
+            isDark = isDark,
+            isAmoled = isAmoled,
+            pageColor = pageColor,
+            miniColor = miniColor,
+            isMusicMode = state.isMusicMode,
+            stageAspect = state.stageAspect,
+            top = top,
+        )
 
-                // Scroll back to top smoothly when switching videos
-                LaunchedEffect(item.id) {
-                    listState.scrollToItem(0)
-                }
-
-                // Endless related songs loader: triggers smoothly before reaching the bottom
-                LaunchedEffect(listState, item.id) {
-                    snapshotFlow {
-                        val layout = listState.layoutInfo
-                        val total = layout.totalItemsCount
-                        val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
-                        lastVisible to total
+        ActionMessage(state, Modifier.align(Alignment.BottomCenter).zIndex(1f).padding(bottom = bottom + 24.dp))
+        if (state.isMusicMode) {
+            val p = morph.progress.value
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = ramp(p, 0.35f)
+                        translationY = lerpF(48f, 0f, ramp(p, 0.35f))
                     }
-                        .distinctUntilChanged()
-                        .collect { (lastVisible, total) ->
-                            if (total > 0 && lastVisible >= total - 5 && state.relatedHasMore && !state.relatedLoadingMore) {
-                                state.loadMoreRelated()
-                            }
-                        }
-                }
+            ) {
+                BitChordMusicPlayer(
+                    state = state,
+                    onCollapse = onCollapse,
+                    dominantColor = dominantColor,
+                    top = top,
+                    bottom = bottom,
+                )
+            }
+        } else {
+            val screenConfig = androidx.compose.ui.platform.LocalConfiguration.current
+            val isWide = TvMode.isTv || screenConfig.screenWidthDp >= 640
+            val listState = rememberLazyListState()
 
-                // Auto-top-up if initial filtered list is short
-                LaunchedEffect(item.id, related.size, state.loading) {
-                    if (!state.loading && related.size in 1..6 && state.relatedHasMore && !state.relatedLoadingMore) {
-                        state.loadMoreRelated()
-                    }
-                }
+            LaunchedEffect(item.id) {
+                listState.scrollToItem(0)
+            }
 
-                if (isWide) {
-                    Row(Modifier.fillMaxSize()) {
-                        Column(
-                            Modifier
-                                .weight(0.60f)
-                                .fillMaxHeight()
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            Spacer(Modifier.height(top))
-                            Box(Modifier.zIndex(2f)) {
-                                VideoStage(state, morph, onCollapse, onFullscreen, interactive)
-                            }
-                            if (showDetails) {
-                                VideoDetailsBlock(state, item, details, c, descriptionOpen, { descriptionOpen = !descriptionOpen }, isLiveStream)
-                            }
-                            Spacer(Modifier.height(bottom + 32.dp))
-                        }
-                        Column(
-                            Modifier
-                                .weight(0.40f)
-                                .fillMaxHeight()
-                        ) {
-                            Spacer(Modifier.height(top))
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = bottom + 32.dp),
-                            ) {
-                                item(key = "wideMoreTitle", contentType = "header") { SectionTitle("More videos") }
-                                if (related.isNotEmpty()) {
-                                    items(
-                                        items = related,
-                                        key = { "wide-rel-" + it.id },
-                                        contentType = { "video_row" },
-                                    ) { video ->
-                                        Box(Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) { VideoRow(video, onClick = { onOpen(video) }) }
-                                    }
-                                    if (state.relatedLoadingMore) {
-                                        item(key = "wideLoadingMore", contentType = "loader") {
-                                            Box(Modifier.fillMaxWidth().padding(vertical = 20.dp), Alignment.Center) {
-                                                CircularProgressIndicator(color = c.primary, strokeWidth = 3.dp, modifier = Modifier.size(26.dp))
-                                            }
-                                        }
-                                    }
-                                } else if (state.loading) {
-                                    item(key = "wideLoading", contentType = "loader") {
-                                        Box(Modifier.fillMaxWidth().padding(top = 40.dp), Alignment.Center) {
-                                            CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
-                                        }
-                                    }
-                                }
-                            }
+            // Pre-fetch next batch cleanly before user reaches bottom
+            LaunchedEffect(listState, item.id) {
+                snapshotFlow {
+                    val layout = listState.layoutInfo
+                    val total = layout.totalItemsCount
+                    val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+                    Triple(lastVisible, total, state.relatedLoadingMore)
+                }
+                    .distinctUntilChanged()
+                    .collect { (lastVisible, total, busy) ->
+                        if (total > 2 && lastVisible >= total - 6 && state.relatedHasMore && !busy) {
+                            state.loadMoreRelated()
                         }
                     }
-                } else {
-                    Column(Modifier.fillMaxSize()) {
+            }
+
+            // Top up automatically if initial list has fewer than 10 songs
+            LaunchedEffect(item.id, related.size, state.loading) {
+                if (!state.loading && related.size in 1..9 && state.relatedHasMore && !state.relatedLoadingMore) {
+                    state.loadMoreRelated()
+                }
+            }
+
+            if (isWide) {
+                Row(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier
+                            .weight(0.60f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                    ) {
                         Spacer(Modifier.height(top))
-
                         Box(Modifier.zIndex(2f)) {
                             VideoStage(state, morph, onCollapse, onFullscreen, interactive)
                         }
-
-                        if (!showDetails) Spacer(Modifier.weight(1f)) else
+                        if (showDetails) {
+                            VideoDetailsBlock(state, item, details, c, descriptionOpen, { descriptionOpen = !descriptionOpen }, isLiveStream)
+                        }
+                        Spacer(Modifier.height(bottom + 32.dp))
+                    }
+                    Column(
+                        Modifier
+                            .weight(0.40f)
+                            .fillMaxHeight()
+                    ) {
+                        Spacer(Modifier.height(top))
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier
-                                .weight(1f)
-                                .zIndex(0f)
-                                .nestedScroll(morph.nestedScroll)
-                                .graphicsLayer {
-                                    val p = morph.progress.value
-                                    alpha = ramp(p, DetailsFadeStart)
-                                    val g = morph.geometry
-                                    translationY = if (g != null && p < 0.98f) {
-                                        lerpF(g.miniThumb.bottom - g.stage.bottom, 0f, p)
-                                    } else {
-                                        0f
-                                    }
-                                },
+                            modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = bottom + 32.dp),
                         ) {
-                            item(key = "info", contentType = "details") {
-                                VideoDetailsBlock(state, item, details, c, descriptionOpen, { descriptionOpen = !descriptionOpen }, isLiveStream)
-                            }
+                            item(key = "wideMoreTitle", contentType = "header") { SectionTitle("More videos") }
                             if (related.isNotEmpty()) {
-                                item(key = "moreTitle", contentType = "header") { SectionTitle("More videos") }
                                 items(
                                     items = related,
-                                    key = { "rel-" + it.id },
+                                    key = { "wide-rel-" + it.id },
                                     contentType = { "video_row" },
                                 ) { video ->
-                                    Box(Modifier.padding(horizontal = 20.dp)) { VideoRow(video, onClick = { onOpen(video) }) }
+                                    Box(Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) { VideoRow(video, onClick = { onOpen(video) }) }
                                 }
-                                if (state.relatedLoadingMore) {
-                                    item(key = "loadingMore", contentType = "loader") {
+                                if (state.relatedHasMore) {
+                                    item(key = "wideLoadMoreTrigger", contentType = "loader") {
+                                        LaunchedEffect(related.size, state.relatedLoadingMore) {
+                                            if (!state.relatedLoadingMore) state.loadMoreRelated()
+                                        }
                                         Box(Modifier.fillMaxWidth().padding(vertical = 20.dp), Alignment.Center) {
                                             CircularProgressIndicator(color = c.primary, strokeWidth = 3.dp, modifier = Modifier.size(26.dp))
                                         }
                                     }
                                 }
                             } else if (state.loading) {
-                                item(key = "loading", contentType = "loader") {
+                                item(key = "wideLoading", contentType = "loader") {
                                     Box(Modifier.fillMaxWidth().padding(top = 40.dp), Alignment.Center) {
                                         CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
                                     }
@@ -506,29 +400,87 @@ fun PlayerScreen(
                         }
                     }
                 }
-                if (interactive) BottomGestureGuard(Modifier.align(Alignment.BottomCenter))
-                if (showMorphingMini) MorphingMiniDetails(state, morph)
-            }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    Spacer(Modifier.height(top))
 
-            if (state.sheet == PlayerSheet.Comments) {
-                val detailItem = state.details?.item
-                if (isLiveStream) {
-                    LiveChatPanel(
-                        state.liveChat,
-                        onSignIn = onSignIn,
-                        onClose = { state.sheet = null },
-                    )
-                } else {
-                    val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
-                    val videoBottom = top + top + (screenW - StageSideGap * 2) / state.stageAspect
-                    CommentsPanel(
-                        state.comments,
-                        partialTop = videoBottom + 10.dp,
-                        onClose = { state.sheet = null },
-                        creatorAvatar = detailItem?.avatar,
-                        creatorName = detailItem?.channel.orEmpty(),
-                    )
+                    Box(Modifier.zIndex(2f)) {
+                        VideoStage(state, morph, onCollapse, onFullscreen, interactive)
+                    }
+
+                    if (!showDetails) Spacer(Modifier.weight(1f)) else
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .zIndex(0f)
+                            .nestedScroll(morph.nestedScroll)
+                            .graphicsLayer {
+                                val p = morph.progress.value
+                                alpha = ramp(p, DetailsFadeStart)
+                                val g = morph.geometry
+                                translationY = if (g != null && p < 0.98f) {
+                                    lerpF(g.miniThumb.bottom - g.stage.bottom, 0f, p)
+                                } else {
+                                    0f
+                                }
+                            },
+                        contentPadding = PaddingValues(bottom = bottom + 32.dp),
+                    ) {
+                        item(key = "info", contentType = "details") {
+                            VideoDetailsBlock(state, item, details, c, descriptionOpen, { descriptionOpen = !descriptionOpen }, isLiveStream)
+                        }
+                        if (related.isNotEmpty()) {
+                            item(key = "moreTitle", contentType = "header") { SectionTitle("More videos") }
+                            items(
+                                items = related,
+                                key = { "rel-" + it.id },
+                                contentType = { "video_row" },
+                            ) { video ->
+                                Box(Modifier.padding(horizontal = 20.dp)) { VideoRow(video, onClick = { onOpen(video) }) }
+                            }
+                            if (state.relatedHasMore) {
+                                item(key = "loadMoreTrigger", contentType = "loader") {
+                                    LaunchedEffect(related.size, state.relatedLoadingMore) {
+                                        if (!state.relatedLoadingMore) state.loadMoreRelated()
+                                    }
+                                    Box(Modifier.fillMaxWidth().padding(vertical = 20.dp), Alignment.Center) {
+                                        CircularProgressIndicator(color = c.primary, strokeWidth = 3.dp, modifier = Modifier.size(26.dp))
+                                    }
+                                }
+                            }
+                        } else if (state.loading) {
+                            item(key = "loading", contentType = "loader") {
+                                Box(Modifier.fillMaxWidth().padding(top = 40.dp), Alignment.Center) {
+                                    CircularProgressIndicator(color = c.primary, strokeWidth = 4.dp, modifier = Modifier.size(32.dp))
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+            if (interactive) BottomGestureGuard(Modifier.align(Alignment.BottomCenter))
+            if (showMorphingMini) MorphingMiniDetails(state, morph)
+        }
+
+        if (state.sheet == PlayerSheet.Comments) {
+            val detailItem = state.details?.item
+            if (isLiveStream) {
+                LiveChatPanel(
+                    state.liveChat,
+                    onSignIn = onSignIn,
+                    onClose = { state.sheet = null },
+                )
+            } else {
+                val screenW = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+                val videoBottom = top + top + (screenW - StageSideGap * 2) / state.stageAspect
+                CommentsPanel(
+                    state.comments,
+                    partialTop = videoBottom + 10.dp,
+                    onClose = { state.sheet = null },
+                    creatorAvatar = detailItem?.avatar,
+                    creatorName = detailItem?.channel.orEmpty(),
+                )
             }
         }
     }
@@ -775,19 +727,17 @@ private fun ActionPill(
     onClick: () -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
-    val backdrop = LocalPlayerGlowBackdrop.current
     val isLight = !isSystemInDarkTheme() && ThemeSettings.mode != "dark" && ThemeSettings.mode != "amoled"
     val isAmoled = ThemeSettings.mode == "amoled"
-    val glassSupported = backdrop != null && GlassQuality.effectsSupported
 
-    val fallbackBg by animateColorAsState(
+    val pillBg by animateColorAsState(
         when {
             active -> c.primary
-            isLight -> Color.White.copy(alpha = 0.85f)
+            isLight -> Color.White.copy(alpha = 0.88f)
             isAmoled -> Color(0xFF14161C)
-            else -> Color(0xFF1E222B)
+            else -> Color(0xFF1E222B).copy(alpha = 0.88f)
         },
-        tween(220),
+        tween(200),
         label = "pillBg",
     )
     val tint by animateColorAsState(
@@ -796,42 +746,23 @@ private fun ActionPill(
             isLight -> Color(0xFF111318)
             else -> Color.White
         },
-        tween(220),
+        tween(200),
         label = "pillInk",
     )
-    val glassTint = when {
-        active -> c.primary.copy(alpha = 0.86f)
-        isLight -> Color.White.copy(alpha = 0.78f)
-        isAmoled -> Color(0xFF101217).copy(alpha = 0.68f)
-        else -> Color(0xFF1B1E26).copy(alpha = 0.56f)
-    }
     val borderColor = when {
-        active -> Color.White.copy(alpha = 0.40f)
-        isLight -> Color.White.copy(alpha = 0.92f)
-        else -> Color.White.copy(alpha = 0.18f)
+        active -> Color.White.copy(alpha = 0.35f)
+        isLight -> Color.Black.copy(alpha = 0.08f)
+        else -> Color.White.copy(alpha = 0.14f)
     }
-    val spec = glassSpec(
-        shape = shape,
-        tint = glassTint,
-        blur = 14.dp,
-        refractionHeight = 10.dp,
-        refractionAmount = 14.dp,
-    )
+
     Row(
         modifier = Modifier
             .squishOn(active)
             .height(36.dp)
             .pressable(onClick = onClick)
-            .then(
-                if (glassSupported && backdrop != null) {
-                    Modifier.liquidGlass(backdrop, spec)
-                } else {
-                    Modifier
-                        .clip(shape)
-                        .background(fallbackBg)
-                        .border(1.dp, borderColor, shape)
-                }
-            )
+            .clip(shape)
+            .background(pillBg)
+            .border(1.dp, borderColor, shape)
             .animateContentSize(spring(dampingRatio = 0.7f, stiffness = 500f))
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
