@@ -53,7 +53,7 @@ object AutoPlaySettings {
         if (id.isNullOrBlank()) return
         recentIds.remove(id)
         recentIds.add(id)
-        while (recentIds.size > 250) {
+        while (recentIds.size > 500) {
             val first = recentIds.firstOrNull() ?: break
             recentIds.remove(first)
         }
@@ -69,6 +69,7 @@ class PlayerState(private val scope: CoroutineScope) {
         Log.w(TAG, "Recovered from background player coroutine error", throwable)
         isBuffering = false
         loading = false
+        relatedLoadingMore = false
     }
     private val safeScope = CoroutineScope(scope.coroutineContext + SupervisorJob() + crashGuard)
 
@@ -82,6 +83,11 @@ class PlayerState(private val scope: CoroutineScope) {
     var loading by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
+        private set
+
+    var relatedLoadingMore by mutableStateOf(false)
+        private set
+    var relatedHasMore by mutableStateOf(true)
         private set
 
     var isPlaying by mutableStateOf(false)
@@ -112,11 +118,14 @@ class PlayerState(private val scope: CoroutineScope) {
 
     private var autoAdvancing = false
 
-    // Session seed + official YouTube RD Radio Mix cache for genre-locked suggestions & autoplay
+    // Session seed + official YouTube RD Radio Mix cache for endless genre-locked suggestions
     private var seedVideo: VideoItem? = null
+    private var rawRelatedCache: List<VideoItem> = emptyList()
     private var radioMixItems: List<VideoItem> = emptyList()
-    private val fetchedMixForIds = HashSet<String>()
+    private val fetchedMixForIds = LinkedHashSet<String>()
+    private var searchPageRound = 0
     private var radioMixJob: Job? = null
+    private var loadMoreRelatedJob: Job? = null
 
     fun resetZoom() { videoZoom = 1f; zoomToFill = false }
 
@@ -291,7 +300,7 @@ class PlayerState(private val scope: CoroutineScope) {
     private fun rememberKnown(item: VideoItem) {
         known.remove(item.id)
         known[item.id] = item
-        while (known.size > 300) {
+        while (known.size > 400) {
             val first = known.keys.firstOrNull() ?: break
             known.remove(first)
         }
@@ -312,6 +321,7 @@ class PlayerState(private val scope: CoroutineScope) {
             seedVideo = item
             radioMixItems = emptyList()
             fetchedMixForIds.clear()
+            searchPageRound = 0
         } else if (seedVideo == null) {
             seedVideo = item
         }
@@ -346,6 +356,10 @@ class PlayerState(private val scope: CoroutineScope) {
         endHoldSpeed()
         loadJob?.cancel()
         radioMixJob?.cancel()
+        loadMoreRelatedJob?.cancel()
+        relatedLoadingMore = false
+        relatedHasMore = item.localUri == null && !item.isLive
+        rawRelatedCache = emptyList()
         preloadedNextId = null
         autoAdvancing = false
         if (startPlayback && !autoQueued) {
@@ -440,6 +454,7 @@ class PlayerState(private val scope: CoroutineScope) {
                 if (seedVideo?.id == d.item.id) {
                     seedVideo = d.item
                 }
+                rawRelatedCache = d.related
                 val rankedInitial = rankSuggestions(
                     currentVideo = d.item,
                     seed = seedVideo ?: d.item,
@@ -447,6 +462,7 @@ class PlayerState(private val scope: CoroutineScope) {
                     mixItems = radioMixItems,
                 )
                 details = d.copy(related = rankedInitial)
+                relatedHasMore = !d.item.isLive
                 if (current?.title.isNullOrBlank() && d.item.title.isNotBlank()) {
                     current = d.item
                 }
@@ -466,7 +482,7 @@ class PlayerState(private val scope: CoroutineScope) {
                 }
                 maybePreloadNext()
 
-                // Enrich player suggestions with official YouTube RD Radio Mix in background
+                // Immediately enrich suggestions with official YouTube RD Radio Mix (single songs, no repeats)
                 if (!d.item.isLive) {
                     launchRadioMixSync(d.item, d.related)
                 }
@@ -489,13 +505,101 @@ class PlayerState(private val scope: CoroutineScope) {
         }
     }
 
+    /** Endless loader for "More videos" list — chains official RD Radio Mix + genre-locked search with zero repeats. */
+    fun loadMoreRelated() {
+        val curr = current ?: return
+        if (curr.localUri != null || curr.isLive) {
+            relatedHasMore = false
+            return
+        }
+        if (relatedLoadingMore || !relatedHasMore) return
+        val curDetails = details ?: return
+        val anchor = seedVideo ?: curr
+        val existingIds = curDetails.related.mapTo(HashSet()) { it.id }.apply { add(curr.id) }
+
+        relatedLoadingMore = true
+        loadMoreRelatedJob?.cancel()
+        loadMoreRelatedJob = safeScope.launch {
+            try {
+                val freshBatch = withContext(Dispatchers.IO) {
+                    val collected = ArrayList<VideoItem>()
+
+                    // 1. Chain official YouTube RD Radio Mix from an unfetched related track
+                    val nextMixSeed = curDetails.related
+                        .firstOrNull { it.id !in fetchedMixForIds && !isLongCompilation(it, anchor) }
+                        ?.id
+                        ?: curr.id.takeIf { it !in fetchedMixForIds }
+
+                    if (nextMixSeed != null) {
+                        fetchedMixForIds.add(nextMixSeed)
+                        collected += fetchYouTubeRadioMix(nextMixSeed)
+                    }
+
+                    // 2. Also pull genre-locked search hits if RD batch had few fresh unplayed items
+                    val freshFromMix = collected.count {
+                        it.id !in existingIds &&
+                            !AutoPlaySettings.isRecentlyPlayed(it.id) &&
+                            !isUnwantedShortItem(it, anchor) &&
+                            !isLongCompilation(it, anchor)
+                    }
+                    if (freshFromMix < 6) {
+                        val query = buildGenreQuery(anchor, curr, searchPageRound++)
+                        if (query.isNotBlank()) {
+                            val hits = runCatching { YouTube.searchPage(query, null).videos }.getOrDefault(emptyList())
+                            collected += hits
+                        }
+                    }
+                    collected
+                }
+
+                if (current?.id != curr.id) return@launch
+
+                val seenMix = radioMixItems.mapTo(HashSet()) { it.id }
+                val newUniqueMix = freshBatch.filter { seenMix.add(it.id) }
+                if (newUniqueMix.isNotEmpty()) {
+                    radioMixItems = (radioMixItems + newUniqueMix).takeLast(200)
+                    newUniqueMix.forEach(::rememberKnown)
+                }
+
+                val filteredAdditions = freshBatch
+                    .distinctBy { it.id }
+                    .filter { v ->
+                        v.id !in existingIds &&
+                            !v.isLive &&
+                            !AutoPlaySettings.isRecentlyPlayed(v.id) &&
+                            !isUnwantedShortItem(v, anchor) &&
+                            !isLongCompilation(v, anchor)
+                    }
+
+                if (filteredAdditions.isNotEmpty()) {
+                    val rankedAdditions = rankSuggestions(
+                        currentVideo = curr,
+                        seed = anchor,
+                        rawRelated = filteredAdditions,
+                        mixItems = emptyList(),
+                    )
+                    // Append to the bottom without disturbing already-scrolled items (prevents scroll jump/lag)
+                    val updated = curDetails.related + rankedAdditions
+                    details = curDetails.copy(related = updated)
+                    rankedAdditions.forEach(::rememberKnown)
+                } else if (searchPageRound >= 6) {
+                    relatedHasMore = false
+                }
+            } finally {
+                relatedLoadingMore = false
+            }
+        }
+    }
+
     private fun launchRadioMixSync(currentVideo: VideoItem, rawRelated: List<VideoItem>) {
         val anchor = seedVideo ?: currentVideo
         val unplayedInCache = radioMixItems.count {
-            it.id != currentVideo.id && !AutoPlaySettings.isRecentlyPlayed(it.id)
+            it.id != currentVideo.id &&
+                !AutoPlaySettings.isRecentlyPlayed(it.id) &&
+                !isLongCompilation(it, anchor)
         }
         val targetMixId = when {
-            unplayedInCache >= 6 -> null
+            unplayedInCache >= 10 -> null
             !fetchedMixForIds.contains(anchor.id) -> anchor.id
             !fetchedMixForIds.contains(currentVideo.id) -> currentVideo.id
             else -> null
@@ -505,12 +609,28 @@ class PlayerState(private val scope: CoroutineScope) {
         radioMixJob?.cancel()
         radioMixJob = safeScope.launch {
             val fetched = withContext(Dispatchers.IO) {
-                fetchYouTubeRadioMix(targetMixId)
+                val mix = fetchYouTubeRadioMix(targetMixId)
+                // If RD mix is small or contains mostly compilations, supplement with 1 fast genre query
+                val goodSingleCount = mix.count {
+                    it.id != currentVideo.id &&
+                        !AutoPlaySettings.isRecentlyPlayed(it.id) &&
+                        !isUnwantedShortItem(it, anchor) &&
+                        !isLongCompilation(it, anchor)
+                }
+                if (goodSingleCount < 10) {
+                    val q = buildGenreQuery(anchor, currentVideo, searchPageRound++)
+                    val extra = if (q.isNotBlank()) {
+                        runCatching { YouTube.searchPage(q, null).videos }.getOrDefault(emptyList())
+                    } else emptyList()
+                    mix + extra
+                } else {
+                    mix
+                }
             }
             if (fetched.isEmpty()) return@launch
             val seen = radioMixItems.mapTo(HashSet()) { it.id }
             val mergedMix = radioMixItems + fetched.filter { seen.add(it.id) }
-            radioMixItems = mergedMix.take(60)
+            radioMixItems = mergedMix.takeLast(200)
             radioMixItems.forEach(::rememberKnown)
 
             if (current?.id == currentVideo.id) {
@@ -526,6 +646,27 @@ class PlayerState(private val scope: CoroutineScope) {
                 maybePreloadNext()
             }
         }
+    }
+
+    private fun buildGenreQuery(anchor: VideoItem, current: VideoItem, round: Int): String {
+        val cleanTitle = anchor.title
+            .replace(Regex("\\(.*?\\)|\\[.*?\\]|\\|.*"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(36)
+        val tokens = tokenize("${anchor.title} ${anchor.channel}")
+        val vibes = extractVibeTags(tokens).toList()
+        val vibePair = vibes.take(3).joinToString(" ")
+        val artistHint = vibes.firstOrNull { it in ARTIST_VIBE_TAGS }.orEmpty()
+        val channelHint = anchor.channel.take(24)
+
+        return when (round % 4) {
+            0 -> listOf(artistHint, vibePair, "song").filter { it.isNotBlank() }.joinToString(" ")
+                .ifBlank { "$cleanTitle song" }
+            1 -> listOf(cleanTitle, "similar songs").filter { it.isNotBlank() }.joinToString(" ")
+            2 -> listOf(channelHint, vibePair, "old song").filter { it.isNotBlank() }.joinToString(" ")
+            else -> listOf(vibePair, current.channel.take(20), "audio song").filter { it.isNotBlank() }.joinToString(" ")
+        }.trim()
     }
 
     private fun fetchYouTubeRadioMix(videoId: String): List<VideoItem> {
@@ -574,7 +715,6 @@ class PlayerState(private val scope: CoroutineScope) {
         rawRelated.forEach { v ->
             if (v.id != currentVideo.id) {
                 val existing = merged[v.id]
-                // Prefer rawRelated metadata when available (often carries avatar / upload date)
                 if (existing == null || (existing.avatar == null && v.avatar != null)) {
                     merged[v.id] = v
                 }
@@ -588,8 +728,20 @@ class PlayerState(private val scope: CoroutineScope) {
         val anchorIsMusic = isMusicLikeVideo(seed, anchorTokens, anchorVibes)
         val anchorChannelLower = seed.channel.trim().lowercase(Locale.ROOT)
 
-        val candidates = merged.values.filter { v ->
-            !isUnwantedShortItem(v, seed) && (currentVideo.isLive || !v.isLive)
+        // Strictly remove Shorts, live streams (when watching VOD), already-played songs, and 1-hour jukeboxes (when playing single songs)
+        val primaryPool = merged.values.filter { v ->
+            !isUnwantedShortItem(v, seed) &&
+                (currentVideo.isLive || !v.isLive) &&
+                !AutoPlaySettings.isRecentlyPlayed(v.id) &&
+                !isLongCompilation(v, seed)
+        }
+
+        val candidates = primaryPool.ifEmpty {
+            merged.values.filter { v ->
+                !isUnwantedShortItem(v, seed) &&
+                    (currentVideo.isLive || !v.isLive) &&
+                    !AutoPlaySettings.isRecentlyPlayed(v.id)
+            }
         }
 
         val scored = candidates.sortedByDescending { v ->
@@ -597,49 +749,54 @@ class PlayerState(private val scope: CoroutineScope) {
             val fromMix = v.id in mixIds
             if (fromMix) {
                 val r = mixRankMap[v.id] ?: 20
-                score += 48 - (r.coerceAtMost(20) * 2)
+                score += 52 - (r.coerceAtMost(24) * 2)
             } else {
                 val r = rawRankMap[v.id] ?: 20
                 score += 24 - r.coerceAtMost(20)
             }
 
-            if (AutoPlaySettings.isRecentlyPlayed(v.id)) {
-                score -= 70
-            }
-
             val vTokens = tokenize("${v.title} ${v.channel}")
             val vVibes = extractVibeTags(vTokens)
 
-            score += vVibes.count { it in anchorVibes } * 24
+            score += vVibes.count { it in anchorVibes } * 26
             score += vVibes.count { it in currentVibes } * 10
             score += (vTokens.count { it in anchorTokens }.coerceAtMost(5)) * 7
             score += (vTokens.count { it in currentTokens }.coerceAtMost(4)) * 4
 
             if (anchorIsMusic) {
-                if (vTokens.any { it in NON_MUSIC_NOISE_WORDS }) score -= 45
+                if (vTokens.any { it in NON_MUSIC_NOISE_WORDS }) score -= 50
                 if (vTokens.any { it in MUSIC_SIGNAL_WORDS } || vVibes.isNotEmpty()) score += 12
             }
 
+            // Strong single-song duration matching so 1-hour mixes don't crowd out single tracks
             val dur = v.durationSec
-            if (dur > 0L && seed.durationSec > 0L) {
+            if (dur > 0L && seed.durationSec in 60L..660L) {
                 when {
-                    seed.durationSec in 90L..660L -> when {
-                        dur in 90L..660L -> score += 16
-                        dur in 661L..1500L -> score += 2
-                        dur > 1800L -> score -= 28
-                    }
-                    seed.durationSec > 1200L -> if (dur >= 600L) score += 14
+                    dur in 90L..600L -> score += 26
+                    dur in 601L..900L -> score -= 12
+                    dur > 900L -> score -= 80
                 }
+            } else if (dur > 0L && seed.durationSec > 1200L) {
+                if (dur >= 600L) score += 14
             }
 
             if (anchorChannelLower.isNotBlank() && v.channel.trim().lowercase(Locale.ROOT) == anchorChannelLower) {
-                score += 8
+                score += 10
             }
 
             score
         }
 
-        return scored.ifEmpty { rawRelated.filter { it.id != currentVideo.id } }
+        return scored.ifEmpty { rawRelated.filter { it.id != currentVideo.id && !AutoPlaySettings.isRecentlyPlayed(it.id) } }
+    }
+
+    private fun isLongCompilation(candidate: VideoItem, anchor: VideoItem): Boolean {
+        // Only filter compilations when the user is listening to a normal single song/video (< 11 min)
+        val anchorIsSingle = anchor.durationSec in 1L..660L
+        if (!anchorIsSingle) return false
+        if (candidate.durationSec > 720L) return true // > 12 minutes
+        val lower = candidate.title.lowercase(Locale.ROOT)
+        return COMPILATION_KEYWORDS.any { lower.contains(it) } && (candidate.durationSec == 0L || candidate.durationSec > 540L)
     }
 
     private fun isUnwantedShortItem(candidate: VideoItem, anchor: VideoItem): Boolean {
@@ -819,13 +976,16 @@ class PlayerState(private val scope: CoroutineScope) {
     private fun nextCandidate(): VideoItem? {
         val curr = current ?: return null
         val currId = curr.id
+        val anchor = seedVideo ?: curr
         if (queue.isNotEmpty()) return queue.firstOrNull { it.id != currId }
         if (!autoPlayEnabled) return null
-        // details.related is already ranked by RD Radio Mix + genre/era similarity
-        val relList = details?.related.orEmpty()
-            .filter { it.id != currId && !it.isLive && !AutoPlaySettings.isRecentlyPlayed(it.id) }
-            .ifEmpty { details?.related.orEmpty().filter { it.id != currId && !it.isLive } }
-        return relList.firstOrNull()
+        return details?.related.orEmpty()
+            .firstOrNull {
+                it.id != currId &&
+                    !it.isLive &&
+                    !AutoPlaySettings.isRecentlyPlayed(it.id) &&
+                    !isLongCompilation(it, anchor)
+            }
     }
 
     private fun maybePreloadNext() {
@@ -844,8 +1004,18 @@ class PlayerState(private val scope: CoroutineScope) {
         val anchor = seedVideo ?: curr
 
         val immediateNext = details?.related.orEmpty()
-            .firstOrNull { it.id != currId && !it.isLive && !AutoPlaySettings.isRecentlyPlayed(it.id) }
-            ?: radioMixItems.firstOrNull { it.id != currId && !it.isLive && !AutoPlaySettings.isRecentlyPlayed(it.id) }
+            .firstOrNull {
+                it.id != currId &&
+                    !it.isLive &&
+                    !AutoPlaySettings.isRecentlyPlayed(it.id) &&
+                    !isLongCompilation(it, anchor)
+            }
+            ?: radioMixItems.firstOrNull {
+                it.id != currId &&
+                    !it.isLive &&
+                    !AutoPlaySettings.isRecentlyPlayed(it.id) &&
+                    !isLongCompilation(it, anchor)
+            }
 
         if (immediateNext != null) {
             actionMessage = "Up next: ${immediateNext.title}"
@@ -857,45 +1027,41 @@ class PlayerState(private val scope: CoroutineScope) {
         isBuffering = true
         safeScope.launch {
             try {
-                // 1. Try fresh official YouTube RD Radio Mix first
+                // 1. Fresh official YouTube RD Radio Mix
                 val mixHits = withContext(Dispatchers.IO) {
-                    fetchYouTubeRadioMix(anchor.id).ifEmpty { fetchYouTubeRadioMix(currId) }
-                }.filter { it.id != currId && !it.isLive && !isUnwantedShortItem(it, anchor) }
+                    fetchYouTubeRadioMix(currId).ifEmpty { fetchYouTubeRadioMix(anchor.id) }
+                }.filter {
+                    it.id != currId &&
+                        !it.isLive &&
+                        !isUnwantedShortItem(it, anchor) &&
+                        !isLongCompilation(it, anchor)
+                }
 
                 var resolvedNext = mixHits.firstOrNull { !AutoPlaySettings.isRecentlyPlayed(it.id) }
 
-                // 2. Try fresh related items ranked against the session seed
+                // 2. Fresh related items ranked against the session seed
                 if (resolvedNext == null) {
                     val fromDetails = withContext(Dispatchers.IO) {
                         runCatching { YouTube.details(currId).related }.getOrDefault(emptyList())
                     }
                     val ranked = rankSuggestions(curr, anchor, fromDetails, mixHits)
                     resolvedNext = ranked.firstOrNull { it.id != currId && !it.isLive && !AutoPlaySettings.isRecentlyPlayed(it.id) }
-                        ?: ranked.firstOrNull { it.id != currId && !it.isLive }
                 }
 
-                // 3. Genre-locked search fallback (never generic trending)
+                // 3. Genre-locked search fallback (never repeats, never generic trending)
                 if (resolvedNext == null) {
-                    val cleanTitle = anchor.title
-                        .replace(Regex("\\(.*?\\)|\\[.*?\\]|\\|.*"), " ")
-                        .replace(Regex("\\s+"), " ")
-                        .trim()
-                        .take(40)
-                    val vibeHint = extractVibeTags(tokenize("${anchor.title} ${anchor.channel}"))
-                        .take(2)
-                        .joinToString(" ")
-                    val query = listOf(cleanTitle, vibeHint, anchor.channel.take(24))
-                        .filter { it.isNotBlank() }
-                        .joinToString(" ")
-                        .ifBlank { curr.title.take(40) }
-
+                    val query = buildGenreQuery(anchor, curr, searchPageRound++)
                     if (query.isNotBlank()) {
                         val searchHits = withContext(Dispatchers.IO) {
                             runCatching { YouTube.searchPage(query, null).videos }.getOrDefault(emptyList())
-                        }.filter { it.id != currId && !it.isLive && !isUnwantedShortItem(it, anchor) }
-
-                        resolvedNext = searchHits.firstOrNull { !AutoPlaySettings.isRecentlyPlayed(it.id) }
-                            ?: searchHits.firstOrNull()
+                        }.filter {
+                            it.id != currId &&
+                                !it.isLive &&
+                                !isUnwantedShortItem(it, anchor) &&
+                                !isLongCompilation(it, anchor) &&
+                                !AutoPlaySettings.isRecentlyPlayed(it.id)
+                        }
+                        resolvedNext = searchHits.firstOrNull()
                     }
                 }
 
@@ -927,6 +1093,7 @@ class PlayerState(private val scope: CoroutineScope) {
                 seedVideo = movedItem
                 radioMixItems = emptyList()
                 fetchedMixForIds.clear()
+                searchPageRound = 0
             }
             show(movedItem, startPlayback = false, autoQueued = isAutoQueued)
         }
@@ -1285,11 +1452,16 @@ class PlayerState(private val scope: CoroutineScope) {
     fun close() {
         loadJob?.cancel()
         radioMixJob?.cancel()
+        loadMoreRelatedJob?.cancel()
+        relatedLoadingMore = false
+        relatedHasMore = false
         preloadedNextId = null
         autoAdvancing = false
         seedVideo = null
+        rawRelatedCache = emptyList()
         radioMixItems = emptyList()
         fetchedMixForIds.clear()
+        searchPageRound = 0
         runCatching { controller?.run { stop(); clearMediaItems() } }
         queue = emptyList()
         musicQueue = emptyList()
@@ -1334,8 +1506,10 @@ class PlayerState(private val scope: CoroutineScope) {
         loadJob = safeScope.launch {
             runCatching { YouTube.details(item.id) }.onSuccess { d ->
                 if (seedVideo?.id == d.item.id) seedVideo = d.item
+                rawRelatedCache = d.related
                 val ranked = rankSuggestions(d.item, seedVideo ?: d.item, d.related, radioMixItems)
                 details = d.copy(related = ranked)
+                relatedHasMore = !d.item.isLive
                 current = d.item
                 WatchHistoryStore.record(d.item)
                 refreshTracks()
@@ -1394,7 +1568,6 @@ class PlayerState(private val scope: CoroutineScope) {
                     }
                 } else if (autoPlayEnabled) {
                     val endedId = current?.id ?: return
-                    // Give PlaybackService's AutoNextController a moment to advance; fallback cleanly if needed
                     safeScope.launch {
                         delay(1_800L)
                         val ctrl = controller
@@ -1465,7 +1638,6 @@ class PlayerState(private val scope: CoroutineScope) {
                 else -> false
             }
 
-            // Let PlaybackService's StreamRecoverer retry silently before showing an error UI
             if (recoverable && (StreamRecovery.recovering == current?.id || StreamRecovery.failed?.first != current?.id)) {
                 isBuffering = true
                 return
@@ -1541,24 +1713,34 @@ class PlayerState(private val scope: CoroutineScope) {
             "by", "in", "on", "of", "to", "ka", "ki", "ke", "se", "me", "hai", "ho",
         )
 
+        val COMPILATION_KEYWORDS = listOf(
+            "jukebox", "nonstop", "non-stop", "non stop", "full album", "back to back",
+            "golden voices", "evergreen hits", "superhit romantic songs", "best of",
+            "top 10", "top 20", "top 30", "top 50", "top 100", "mashup", "compilation",
+            "1 hour", "2 hour", "collection", "all songs", "hits |"
+        )
+
         val MUSIC_SIGNAL_WORDS = setOf(
-            "song", "songs", "gaana", "gaane", "geet", "music", "jukebox", "dj", "remix",
-            "lofi", "slowed", "reverb", "unplugged", "acoustic", "cover", "mashup",
+            "song", "songs", "gaana", "gaane", "geet", "music", "dj", "remix",
+            "lofi", "slowed", "reverb", "unplugged", "acoustic", "cover",
             "bhajan", "aarti", "chalisa", "mantra", "ghazal", "qawwali", "sufi", "rap",
             "soundtrack", "ost", "album", "evergreen", "melody", "melodies",
         )
 
-        val MUSIC_VIBE_TAGS = setOf(
+        val ARTIST_VIBE_TAGS = setOf(
+            "kishore", "lata", "rafi", "asha", "mukesh", "udit", "alka", "kumar", "sanu",
+            "sonu", "arijit", "shreya", "atif", "rahman", "jagjit", "nusrat", "rahat",
+            "sidhu", "karan", "diljit", "badshah", "mangeshkar", "bhosle", "bappi", "rd", "burman",
+        )
+
+        val MUSIC_VIBE_TAGS = ARTIST_VIBE_TAGS + setOf(
             "old", "retro", "classic", "evergreen", "60s", "70s", "80s", "90s", "2000s",
             "bollywood", "hindi", "rajasthani", "marwadi", "marwari", "meena", "punjabi",
             "haryanvi", "bhojpuri", "gujarati", "marathi", "tamil", "telugu", "kannada",
-            "malayalam", "bengali", "english", "lofi", "slowed", "remix", "dj", "jukebox",
-            "nonstop", "unplugged", "bhajan", "devotional", "aarti", "krishna", "shiv",
+            "malayalam", "bengali", "english", "lofi", "slowed", "remix", "dj",
+            "unplugged", "bhajan", "devotional", "aarti", "krishna", "shiv",
             "hanuman", "ghazal", "qawwali", "sufi", "sad", "romantic", "love", "party",
-            "rap", "hiphop", "pop", "rock", "kishore", "lata", "rafi", "asha", "mukesh",
-            "udit", "alka", "kumar", "sanu", "sonu", "arijit", "shreya", "atif", "rahman",
-            "jagjit", "nusrat", "rahat", "sidhu", "karan", "diljit", "yo", "badshah",
-            "twinkle", "vaishnav", "geet", "folk",
+            "rap", "hiphop", "pop", "rock", "geet", "folk",
         )
 
         val KNOWN_VIBE_TAGS = MUSIC_VIBE_TAGS + setOf(
