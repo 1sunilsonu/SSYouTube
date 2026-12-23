@@ -134,6 +134,7 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
@@ -184,7 +185,7 @@ private fun PlayerAmbientBackground(
     isMusicMode: Boolean,
     stageAspect: Float,
     top: Dp,
-    backdrop: Backdrop,
+    backdrop: LayerBackdrop,
 ) {
     val glassEnabled = GlassQuality.effectsSupported
     val ambientColorState = animateColorAsState(dominantColor, tween(600), label = "ambient")
