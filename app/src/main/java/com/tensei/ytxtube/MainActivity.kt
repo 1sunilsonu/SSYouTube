@@ -1052,11 +1052,17 @@ fun YtxTubeApp() {
                 }
             }
 
+            val needsPlayerBackdrop = glassEnabled && (
+                player.sheet == PlayerSheet.Settings ||
+                    player.sheet == PlayerSheet.Speed ||
+                    player.sheet == PlayerSheet.Audio
+                )
+
             if (showFullscreen) {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .then(if (glassEnabled) Modifier.layerBackdrop(playerBackdrop) else Modifier),
+                        .then(if (needsPlayerBackdrop) Modifier.layerBackdrop(playerBackdrop) else Modifier),
                 ) {
                     FullscreenPlayer(player, onExit = { exitFullscreen() })
                 }
@@ -1064,7 +1070,7 @@ fun YtxTubeApp() {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .then(if (glassEnabled) Modifier.layerBackdrop(playerBackdrop) else Modifier),
+                        .then(if (needsPlayerBackdrop) Modifier.layerBackdrop(playerBackdrop) else Modifier),
                 ) {
                     PlayerScreen(
                         player, morph,
