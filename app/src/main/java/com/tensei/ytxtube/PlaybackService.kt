@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -70,7 +71,7 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
 
-        // Cap buffer RAM safely so ColorOS/MIUI/low-RAM phones don't kill all-day background playback
+        // Cap buffer RAM safely so ColorOS/MIUI/low-RAM phones don't kill background playback
         val heapBudget = (Runtime.getRuntime().maxMemory() / 4L)
             .coerceAtMost(Int.MAX_VALUE.toLong())
             .toInt()
@@ -160,16 +161,26 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Keep playing continuously in background unless the user paused/stopped playback
-        val player = session?.player
-        val keepAlive = player != null &&
-            player.playWhenReady &&
-            player.mediaItemCount > 0 &&
-            player.playbackState != Player.STATE_IDLE &&
-            player.playbackState != Player.STATE_ENDED
-        if (!keepAlive) {
-            pauseAllPlayersAndStopSelf()
+        // Keep playing while app stays in Recents / screen off, but stop immediately when swiped away from Recents
+        runCatching {
+            session?.player?.let { p ->
+                p.playWhenReady = false
+                p.pause()
+                p.stop()
+                p.clearMediaItems()
+            }
         }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        }
+        runCatching { pauseAllPlayersAndStopSelf() }
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
@@ -265,8 +276,10 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
     private var seedId: String? = null
     private val radioMixQueue = ArrayDeque<Candidate>()
     private val fetchedMixIds = HashSet<String>()
+    private val crawledRelatedIds = HashSet<String>()
     private val sessionPlayed = LinkedHashSet<String>()
     private val recentChannels = ArrayDeque<String>()
+    private var fallbackRound = 0
 
     fun release() {
         pendingPrequeue?.let(main::removeCallbacks)
@@ -295,7 +308,7 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
 
         val isAutoQueued = mediaItem.mediaMetadata.extras?.getBoolean("auto_queued", false) == true
 
-        // Keep playlist compact during all-day listening so RAM doesn't grow
+        // Keep playlist compact during long listening so RAM doesn't grow
         val idx = player.currentMediaItemIndex
         if (idx > 12) {
             runCatching { player.removeMediaItems(0, idx - 8) }
@@ -313,7 +326,9 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
                     seedProfile = null
                     radioMixQueue.clear()
                     fetchedMixIds.clear()
+                    crawledRelatedIds.clear()
                     recentChannels.clear()
+                    fallbackRound = 0
                 } else if (seedId == null) {
                     seedId = id
                 }
@@ -373,7 +388,7 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
     private fun rememberPlayedLocked(id: String) {
         sessionPlayed.remove(id)
         sessionPlayed.add(id)
-        while (sessionPlayed.size > 250) {
+        while (sessionPlayed.size > 500) {
             val first = sessionPlayed.firstOrNull() ?: break
             sessionPlayed.remove(first)
         }
@@ -442,7 +457,6 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
             return null
         }
 
-        val service = ServiceList.YouTube
         val anchor: SeedProfile = synchronized(lock) {
             if (seedProfile == null || seedId == currentVideoId) {
                 val built = buildProfile(currentVideoId, currentInfo)
@@ -457,7 +471,7 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
         }
         val currentProfile = buildProfile(currentVideoId, currentInfo)
 
-        // 1. Official YouTube Radio Mix (RD<videoId>) - keeps same genre/era/artist vibe
+        // 1. Official YouTube Radio Mix (RD<videoId>)
         ensureRadioMixPopulated(anchor.id, currentVideoId)
 
         val playedSnapshot: Set<String>
@@ -470,22 +484,23 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
         }
 
         val pool = LinkedHashMap<String, Candidate>()
+        val directRelated = extractRelatedCandidates(currentInfo, fromRadioMix = false)
 
-        // Official Radio Mix candidates first
-        mixSnapshot.forEach { c ->
+        // Direct related items first (especially accurate for regional/lofi songs)
+        directRelated.forEach { c ->
             if (c.id != currentVideoId && !isAlreadyPlayed(c.id, playedSnapshot)) {
                 pool[c.id] = c
             }
         }
 
-        // Current video's YouTube related items
-        extractRelatedCandidates(currentInfo, fromRadioMix = false).forEach { c ->
+        // Official Radio Mix items
+        mixSnapshot.forEach { c ->
             if (c.id != currentVideoId && !isAlreadyPlayed(c.id, playedSnapshot)) {
                 pool.putIfAbsent(c.id, c)
             }
         }
 
-        // Seed video's cached related items to stop genre drift over long listening sessions
+        // Seed video's cached related items to keep genre locked
         if (anchor.id != currentVideoId) {
             StreamCache.get(anchor.id)?.let { seedInfo ->
                 extractRelatedCandidates(seedInfo, fromRadioMix = false).forEach { c ->
@@ -496,27 +511,52 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
             }
         }
 
-        // Rank all candidates by genre/era/mood/artist/duration match
+        // Filter out Shorts and 1-hour jukebox compilations when playing a single song
         val ranked = pool.values
-            .filterNot { isUnwantedShort(it, anchor) }
+            .filterNot { isUnwantedShort(it, anchor) || isLongCompilation(it, anchor) }
             .sortedByDescending { scoreCandidate(it, anchor, currentProfile, recentChSnapshot) }
             .toMutableList()
 
-        // 2. Genre-locked search fallback ONLY if both RD mix and related items ran dry
+        // 2. One-hop graph crawl from an uncrawled related item if pool ran low
+        if (ranked.size < 2) {
+            val hopId = synchronized(lock) {
+                directRelated.firstOrNull { it.id != currentVideoId && it.id !in crawledRelatedIds }
+                    ?.id
+                    ?.also { crawledRelatedIds.add(it) }
+            }
+            if (hopId != null) {
+                runCatching { StreamCache.getOrLoad(hopId) }.getOrNull()?.let { hopInfo ->
+                    extractRelatedCandidates(hopInfo, fromRadioMix = false)
+                        .filter {
+                            it.id != currentVideoId &&
+                                !isAlreadyPlayed(it.id, playedSnapshot) &&
+                                !isUnwantedShort(it, anchor) &&
+                                !isLongCompilation(it, anchor)
+                        }
+                        .sortedByDescending { scoreCandidate(it, anchor, currentProfile, recentChSnapshot) }
+                        .forEach { c -> if (ranked.none { it.id == c.id }) ranked.add(c) }
+                }
+            }
+        }
+
+        // 3. Smart genre-locked search fallback if graph + RD mix ran dry (zero repeats)
         if (ranked.isEmpty()) {
-            val fallbackCandidates = fetchGenreLockedFallback(anchor, currentProfile, currentVideoId, playedSnapshot)
+            val round = synchronized(lock) { fallbackRound++ }
+            val fallbackCandidates = fetchGenreLockedFallback(anchor, currentProfile, directRelated, currentVideoId, playedSnapshot, round)
             ranked.addAll(
                 fallbackCandidates
-                    .filterNot { isUnwantedShort(it, anchor) }
+                    .filterNot { isUnwantedShort(it, anchor) || isLongCompilation(it, anchor) }
                     .sortedByDescending { scoreCandidate(it, anchor, currentProfile, recentChSnapshot) },
             )
         }
 
-        // 3. Last resort: allow older played items from pool rather than stopping all-day playback
+        // 4. Relax compilation filter only if still empty (still never repeating played songs)
         if (ranked.isEmpty()) {
-            val recycle = extractRelatedCandidates(currentInfo, fromRadioMix = false)
-                .filter { it.id != currentVideoId && !isUnwantedShort(it, anchor) }
-            ranked.addAll(recycle)
+            ranked.addAll(
+                pool.values
+                    .filterNot { isUnwantedShort(it, anchor) }
+                    .sortedByDescending { scoreCandidate(it, anchor, currentProfile, recentChSnapshot) },
+            )
         }
 
         // Try top candidates in order so a single unavailable/blocked video never stops playback
@@ -619,20 +659,44 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
     private fun fetchGenreLockedFallback(
         anchor: SeedProfile,
         current: SeedProfile,
+        directRelated: List<Candidate>,
         currentVideoId: String,
         playedSnapshot: Set<String>,
+        round: Int,
     ): List<Candidate> {
         val service = ServiceList.YouTube
         val cleanTitle = anchor.title
-            .replace(Regex("\\(.*?\\)|\\[.*?\\]|\\|.*"), " ")
+            .replace(Regex("\\(.*?\\)|\\[.*?\\]"), " ")
+            .replace(Regex("[|\\-–—/•]+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
-            .take(40)
+        val titleWords = cleanTitle
+            .split(" ")
+            .filter { it.length >= 2 && it.lowercase(Locale.ROOT) !in STOP_WORDS }
+
+        val freq = HashMap<String, Int>()
+        directRelated.take(10).forEach { c ->
+            tokenize(c.title).forEach { tok -> freq[tok] = (freq[tok] ?: 0) + 1 }
+        }
+        val commonTokens = freq.entries
+            .filter { it.value >= 2 && it.key.length >= 3 }
+            .sortedByDescending { it.value }
+            .map { it.key }
+            .take(3)
+
         val vibeHint = anchor.vibeTags.take(2).joinToString(" ")
-        val query = listOf(cleanTitle, vibeHint, anchor.channel.take(24))
-            .filter { it.isNotBlank() }
-            .joinToString(" ")
-            .ifBlank { current.title.take(40) }
+        val coreTitle = titleWords.take(4).joinToString(" ")
+        val query = when (round % 3) {
+            0 -> listOf(commonTokens.joinToString(" "), vibeHint).filter { it.isNotBlank() }.joinToString(" ")
+                .ifBlank { listOf(coreTitle, vibeHint).filter { it.isNotBlank() }.joinToString(" ") }
+            1 -> listOf(coreTitle, vibeHint, anchor.channel.take(22)).filter { it.isNotBlank() }.joinToString(" ")
+            else -> listOf(
+                directRelated.firstOrNull()?.channel?.take(22).orEmpty(),
+                vibeHint,
+                titleWords.take(2).joinToString(" "),
+            ).filter { it.isNotBlank() }.joinToString(" ")
+        }.trim().ifBlank { current.title.take(36) }
+
         if (query.isBlank()) return emptyList()
 
         return runCatching {
@@ -659,10 +723,17 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
     private fun isAlreadyPlayed(id: String, playedSnapshot: Set<String>): Boolean =
         playedSnapshot.contains(id) || AutoPlaySettings.isRecentlyPlayed(id)
 
+    private fun isLongCompilation(candidate: Candidate, anchor: SeedProfile): Boolean {
+        val anchorIsSingle = anchor.durationSec in 1L..660L
+        if (!anchorIsSingle) return false
+        if (candidate.durationSec > 720L) return true
+        val lower = candidate.title.lowercase(Locale.ROOT)
+        return COMPILATION_KEYWORDS.any { lower.contains(it) } && (candidate.durationSec == 0L || candidate.durationSec > 540L)
+    }
+
     private fun isUnwantedShort(candidate: Candidate, anchor: SeedProfile): Boolean {
         val lower = candidate.title.lowercase(Locale.ROOT)
         if (lower.contains("#shorts") || lower.contains("#short")) return true
-        // If user is watching normal songs/videos (>75s), skip Shorts-length clips
         if (anchor.durationSec > 75L && candidate.durationSec in 1L..65L) return true
         return false
     }
@@ -679,7 +750,8 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
                         it.contains("music") || it.contains("records") || it.contains("t-series") ||
                             it.contains("saregamapa") || it.contains("saregama") || it.contains("tips") ||
                             it.contains("vevo") || it.contains("zee") || it.contains("sony") ||
-                            it.contains("shemaroo") || it.contains("gaane") || it.contains("films")
+                            it.contains("shemaroo") || it.contains("gaane") || it.contains("films") ||
+                            it.contains("lofi") || it.contains("editz")
                     }
                 )
         return SeedProfile(
@@ -701,54 +773,36 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
     ): Int {
         var score = 0
 
-        // Strong preference for official YouTube RD Radio Mix
         if (c.fromRadioMix) {
-            score += 48 - (c.rank.coerceAtMost(20) * 2)
+            score += 44 - (c.rank.coerceAtMost(20) * 2)
         } else {
-            score += 24 - c.rank.coerceAtMost(20)
+            score += 34 - c.rank.coerceAtMost(24)
         }
 
         val cTokens = tokenize("${c.title} ${c.channel}")
         val cVibes = extractVibeTags(cTokens)
 
-        // Genre / era / language / mood lock against user's original seed video
-        val anchorVibeMatches = cVibes.count { it in anchor.vibeTags }
-        score += anchorVibeMatches * 24
+        score += cVibes.count { it in anchor.vibeTags } * 22
+        score += cVibes.count { it in current.vibeTags } * 10
+        score += (cTokens.count { it in anchor.tokens }.coerceAtMost(6)) * 9
+        score += (cTokens.count { it in current.tokens }.coerceAtMost(5)) * 5
 
-        val currentVibeMatches = cVibes.count { it in current.vibeTags }
-        score += currentVibeMatches * 10
-
-        // Shared artist / movie / topic keywords
-        val anchorWordOverlap = cTokens.count { it in anchor.tokens }
-        score += (anchorWordOverlap.coerceAtMost(5)) * 7
-
-        val currentWordOverlap = cTokens.count { it in current.tokens }
-        score += (currentWordOverlap.coerceAtMost(4)) * 4
-
-        // Penalize off-vibe non-music content (vlogs/news/pranks/gameplay) during music sessions
         if (anchor.isMusicLike) {
-            if (cTokens.any { it in NON_MUSIC_NOISE_WORDS }) score -= 45
-            if (cTokens.any { it in MUSIC_SIGNAL_WORDS } || cVibes.isNotEmpty()) score += 12
+            if (cTokens.any { it in NON_MUSIC_NOISE_WORDS }) score -= 50
+            if (cTokens.any { it in MUSIC_SIGNAL_WORDS } || cVibes.isNotEmpty()) score += 10
         }
 
-        // Duration band matching (keep songs with songs, jukeboxes with mixes)
         val dur = c.durationSec
-        if (dur > 0L && anchor.durationSec > 0L) {
+        if (dur > 0L && anchor.durationSec in 60L..660L) {
             when {
-                anchor.durationSec in 90L..660L -> {
-                    when {
-                        dur in 90L..660L -> score += 16
-                        dur in 661L..1500L -> score += 2
-                        dur > 1800L -> score -= 28
-                    }
-                }
-                anchor.durationSec > 1200L -> {
-                    if (dur >= 600L) score += 14
-                }
+                dur in 90L..600L -> score += 26
+                dur in 601L..900L -> score -= 12
+                dur > 900L -> score -= 80
             }
+        } else if (dur > 0L && anchor.durationSec > 1200L) {
+            if (dur >= 600L) score += 14
         }
 
-        // Channel affinity with mild anti-spam
         val chLower = c.channel.trim().lowercase(Locale.ROOT)
         if (chLower.isNotBlank()) {
             val sameAsAnchor = chLower == anchor.channel.trim().lowercase(Locale.ROOT)
@@ -777,9 +831,16 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
             "by", "in", "on", "of", "to", "ka", "ki", "ke", "se", "me", "hai", "ho",
         )
 
+        val COMPILATION_KEYWORDS = listOf(
+            "jukebox", "nonstop", "non-stop", "non stop", "full album", "back to back",
+            "golden voices", "evergreen hits", "superhit romantic songs", "best of",
+            "top 10", "top 20", "top 30", "top 50", "top 100", "mashup", "compilation",
+            "1 hour", "2 hour", "collection", "all songs", "hits |"
+        )
+
         val MUSIC_SIGNAL_WORDS = setOf(
-            "song", "songs", "gaana", "gaane", "geet", "music", "jukebox", "dj", "remix",
-            "lofi", "slowed", "reverb", "unplugged", "acoustic", "cover", "mashup",
+            "song", "songs", "gaana", "gaane", "geet", "music", "dj", "remix",
+            "lofi", "slowed", "reverb", "unplugged", "acoustic", "cover",
             "bhajan", "aarti", "chalisa", "mantra", "ghazal", "qawwali", "sufi", "rap",
             "soundtrack", "ost", "album", "evergreen", "melody", "melodies",
         )
@@ -788,13 +849,13 @@ private class AutoNextController(private val player: ExoPlayer) : Player.Listene
             "old", "retro", "classic", "evergreen", "60s", "70s", "80s", "90s", "2000s",
             "bollywood", "hindi", "rajasthani", "marwadi", "marwari", "meena", "punjabi",
             "haryanvi", "bhojpuri", "gujarati", "marathi", "tamil", "telugu", "kannada",
-            "malayalam", "bengali", "english", "lofi", "slowed", "remix", "dj", "jukebox",
-            "nonstop", "unplugged", "bhajan", "devotional", "aarti", "krishna", "shiv",
+            "malayalam", "bengali", "english", "lofi", "slowed", "reverb", "remix", "dj",
+            "unplugged", "bhajan", "devotional", "aarti", "krishna", "shiv",
             "hanuman", "ghazal", "qawwali", "sufi", "sad", "romantic", "love", "party",
             "rap", "hiphop", "pop", "rock", "kishore", "lata", "rafi", "asha", "mukesh",
             "udit", "alka", "kumar", "sanu", "sonu", "arijit", "shreya", "atif", "rahman",
             "jagjit", "nusrat", "rahat", "sidhu", "karan", "diljit", "yo", "badshah",
-            "twinkle", "vaishnav", "geet", "folk",
+            "twinkle", "vaishnav", "raju", "rawal", "govind", "rana", "geet", "folk",
         )
 
         val KNOWN_VIBE_TAGS = MUSIC_VIBE_TAGS + setOf(
@@ -857,7 +918,6 @@ private class StreamRecoverer(
         val id = item.mediaId
         if (id.isBlank()) return
 
-        // Live stream fell behind live window -> jump to live edge immediately
         if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
             player.seekToDefaultPosition()
             player.prepare()
