@@ -129,28 +129,45 @@ val SunnyShape = LobedShape(lobes = 8, depth = 0.05f)
 
 private val ScreenHeaderHorizontal = 16.dp
 
-/** GPU-only smooth entrance animation (runs in graphicsLayer for zero layout/scroll lag). */
+private object EntranceSeenCache {
+    private val seen = LinkedHashSet<Any>()
+
+    @Synchronized
+    fun markAndCheckFirst(key: Any): Boolean {
+        if (key in seen) return false
+        seen.add(key)
+        while (seen.size > 300) {
+            val first = seen.firstOrNull() ?: break
+            seen.remove(first)
+        }
+        return true
+    }
+}
+
+/** One-time GPU-only smooth entrance animation for feed & channel cards (never re-runs on scroll-back). */
 fun Modifier.smoothItemEntrance(
     key: Any,
     liftDp: Float = 14f,
-    durationMs: Int = 240,
+    durationMs: Int = 220,
 ): Modifier = composed {
+    val shouldAnimate = remember(key) { EntranceSeenCache.markAndCheckFirst(key) }
+    if (!shouldAnimate) return@composed this
     val progress = remember(key) { Animatable(0f) }
     LaunchedEffect(key) {
-        if (progress.value < 1f) {
-            progress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
-            )
-        }
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
+        )
     }
     this.graphicsLayer {
         val p = progress.value
-        alpha = p
-        translationY = (1f - p) * liftDp * density
-        val s = 0.975f + 0.025f * p
-        scaleX = s
-        scaleY = s
+        if (p < 1f) {
+            alpha = p
+            translationY = (1f - p) * liftDp * density
+            val s = 0.98f + 0.02f * p
+            scaleX = s
+            scaleY = s
+        }
     }
 }
 
@@ -501,7 +518,7 @@ fun Thumbnail(
                 .data(it)
                 .size(decodeWidth, decodeHeight)
                 .precision(Precision.INEXACT)
-                .crossfade(160)
+                .crossfade(false)
                 .allowHardware(allowHwBitmaps)
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .diskCachePolicy(CachePolicy.ENABLED)
@@ -650,7 +667,7 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .smoothItemEntrance(key = video.id, liftDp = 16f, durationMs = 240)
+            .smoothItemEntrance(key = video.id, liftDp = 14f, durationMs = 220)
             .then(if (tv) Modifier.tvFocusRing() else Modifier)
             .prefetchOnPress(video.id)
             .combinedClickable(
@@ -759,7 +776,6 @@ fun VideoRow(video: VideoItem, onClick: () -> Unit, trailing: (@Composable () ->
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .smoothItemEntrance(key = video.id, liftDp = 10f, durationMs = 200)
             .then(if (tv) Modifier.tvFocusRing() else Modifier)
             .combinedClickable(
                 interactionSource = null,
