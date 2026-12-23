@@ -2,6 +2,9 @@ package com.tensei.ytxtube
 
 import android.os.Build
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -41,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +69,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -123,6 +128,31 @@ val CookieShape = LobedShape(lobes = 9, depth = 0.075f)
 val SunnyShape = LobedShape(lobes = 8, depth = 0.05f)
 
 private val ScreenHeaderHorizontal = 16.dp
+
+/** GPU-only smooth entrance animation (runs in graphicsLayer for zero layout/scroll lag). */
+fun Modifier.smoothItemEntrance(
+    key: Any,
+    liftDp: Float = 14f,
+    durationMs: Int = 240,
+): Modifier = composed {
+    val progress = remember(key) { Animatable(0f) }
+    LaunchedEffect(key) {
+        if (progress.value < 1f) {
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
+            )
+        }
+    }
+    this.graphicsLayer {
+        val p = progress.value
+        alpha = p
+        translationY = (1f - p) * liftDp * density
+        val s = 0.975f + 0.025f * p
+        scaleX = s
+        scaleY = s
+    }
+}
 
 /** GPU-cached 3D Convex Water Droplet Lens for circular header buttons (Search, Profile, Back). */
 internal fun Modifier.waterDropletCircle(isLightTheme: Boolean): Modifier = drawWithCache {
@@ -280,7 +310,6 @@ fun BrandMark() {
         val rectTopLeft = Offset(pad, pad)
         val rectSize = Size((w - pad * 2f).coerceAtLeast(1f), (h - pad * 2f).coerceAtLeast(1f))
 
-        // Outer neon red ambient glow
         drawRoundRect(
             brush = Brush.radialGradient(
                 colors = listOf(
@@ -296,7 +325,6 @@ fun BrandMark() {
             cornerRadius = CornerRadius(9.dp.toPx(), 9.dp.toPx()),
         )
 
-        // Deep obsidian-crimson glass base
         drawRoundRect(
             brush = Brush.verticalGradient(
                 colors = listOf(
@@ -309,7 +337,6 @@ fun BrandMark() {
             cornerRadius = corner,
         )
 
-        // Outer red neon tube bloom
         drawRoundRect(
             color = Color(0xFFFF1744).copy(alpha = 0.50f),
             topLeft = rectTopLeft,
@@ -318,7 +345,6 @@ fun BrandMark() {
             style = Stroke(width = 3.2.dp.toPx()),
         )
 
-        // Crisp red neon tube border
         drawRoundRect(
             brush = Brush.linearGradient(
                 colors = listOf(
@@ -333,7 +359,6 @@ fun BrandMark() {
             style = Stroke(width = 1.65.dp.toPx()),
         )
 
-        // Center hollow neon play triangle (matching custom neon icon)
         val cx = w * 0.52f
         val cy = h * 0.50f
         val triHalfH = h * 0.22f
@@ -347,7 +372,6 @@ fun BrandMark() {
             close()
         }
 
-        // Ice-blue / cyan outer glow around play triangle
         drawPath(
             path = playPath,
             color = Color(0xFF40C4FF).copy(alpha = 0.52f),
@@ -358,7 +382,6 @@ fun BrandMark() {
             ),
         )
 
-        // Bright pure-white neon tube core
         drawPath(
             path = playPath,
             color = Color.White,
@@ -451,7 +474,14 @@ fun Modifier.prefetchOnPress(videoId: String): Modifier = pointerInput(videoId) 
 val LocalVideoMenu = staticCompositionLocalOf<(VideoItem) -> Unit> { {} }
 
 @Composable
-fun Thumbnail(url: String?, modifier: Modifier = Modifier, radius: Int = 22, videoId: String? = null) {
+fun Thumbnail(
+    url: String?,
+    modifier: Modifier = Modifier,
+    radius: Int = 22,
+    videoId: String? = null,
+    decodeWidth: Int = 640,
+    decodeHeight: Int = 360,
+) {
     val context = LocalContext.current
     val id = remember(url, videoId) { videoId ?: url?.let(::ytVideoIdFromThumbUrl) }
     var fallbackStep by remember(url, id) { mutableIntStateOf(0) }
@@ -465,13 +495,13 @@ fun Thumbnail(url: String?, modifier: Modifier = Modifier, radius: Int = 22, vid
         }
     }
     val allowHwBitmaps = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val request = remember(resolvedUrl, context, allowHwBitmaps) {
+    val request = remember(resolvedUrl, context, allowHwBitmaps, decodeWidth, decodeHeight) {
         resolvedUrl?.let {
             ImageRequest.Builder(context)
                 .data(it)
-                .size(640, 360)
+                .size(decodeWidth, decodeHeight)
                 .precision(Precision.INEXACT)
-                .crossfade(false)
+                .crossfade(160)
                 .allowHardware(allowHwBitmaps)
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .diskCachePolicy(CachePolicy.ENABLED)
@@ -620,6 +650,7 @@ fun VideoCard(video: VideoItem, onClick: () -> Unit, modifier: Modifier = Modifi
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .smoothItemEntrance(key = video.id, liftDp = 16f, durationMs = 240)
             .then(if (tv) Modifier.tvFocusRing() else Modifier)
             .prefetchOnPress(video.id)
             .combinedClickable(
@@ -717,11 +748,19 @@ fun VideoRow(video: VideoItem, onClick: () -> Unit, trailing: (@Composable () ->
     val menu = LocalVideoMenu.current
     val view = LocalView.current
     val tv = TvMode.isTv
+    val subLine = remember(video.channel, video.views, video.isLive) {
+        val viewsLabel = if (video.isLive) {
+            video.views.takeIf { it >= 0 }?.let { "${formatCount(it)} watching" } ?: "Live"
+        } else {
+            video.views.takeIf { it >= 0 }?.let { "▷ ${formatCount(it)}" }
+        }
+        listOfNotNull(video.channel.ifBlank { null }, viewsLabel).joinToString(" · ")
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .smoothItemEntrance(key = video.id, liftDp = 10f, durationMs = 200)
             .then(if (tv) Modifier.tvFocusRing() else Modifier)
-            .prefetchOnPress(video.id)
             .combinedClickable(
                 interactionSource = null,
                 indication = null,
@@ -738,20 +777,22 @@ fun VideoRow(video: VideoItem, onClick: () -> Unit, trailing: (@Composable () ->
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(140.dp)) {
-            Thumbnail(video.thumbnail, Modifier.fillMaxWidth().aspectRatio(16f / 9f), radius = 14, videoId = video.id)
+            Thumbnail(
+                url = video.thumbnail,
+                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                radius = 14,
+                videoId = video.id,
+                decodeWidth = 320,
+                decodeHeight = 180,
+            )
             DurationPill(video.durationSec, Modifier.align(Alignment.BottomEnd).padding(6.dp), small = true, isLive = video.isLive)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(video.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(4.dp))
-            val viewsLabel = if (video.isLive) {
-                video.views.takeIf { it >= 0 }?.let { "${formatCount(it)} watching" } ?: "Live"
-            } else {
-                video.views.takeIf { it >= 0 }?.let { "▷ ${formatCount(it)}" }
-            }
             Text(
-                listOfNotNull(video.channel.ifBlank { null }, viewsLabel).joinToString(" · "),
+                subLine,
                 color = c.onSurfaceVariant,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
