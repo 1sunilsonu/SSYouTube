@@ -1,11 +1,18 @@
 package com.tensei.ytxtube
 
+import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.view.HapticFeedbackConstants
+import android.view.View
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -20,7 +27,6 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -51,6 +57,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ThumbDown
@@ -87,13 +95,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -114,17 +122,26 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.fastCoerceIn
+import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.zIndex
 import androidx.core.graphics.drawable.toBitmap
 import coil.compose.AsyncImage
@@ -136,7 +153,9 @@ import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
+import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.sign
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -613,50 +632,70 @@ private fun SubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
     }
 }
 
-private fun Modifier.rainbowGlassBar(isLight: Boolean, isAmoled: Boolean): Modifier = drawWithCache {
+private fun View.actionBarHaptic(
+    vibrator: Vibrator?,
+    durationMs: Long = 10L,
+    amplitude: Int = 115,
+) {
+    val done = vibrator?.hasVibrator() == true && runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            vibrator.vibrate(VibrationEffect.createOneShot(durationMs, amplitude.coerceIn(1, 255)))
+        } else {
+            @Suppress("DEPRECATION")
+            vibrator.vibrate(durationMs)
+        }
+    }.isSuccess
+    if (!done) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+}
+
+/** GPU-cached frosted pearl/obsidian Liquid Glass track with subtle rainbow rim (zero scroll lag). */
+private fun Modifier.rainbowFrostedTrack(isLight: Boolean, isAmoled: Boolean): Modifier = drawWithCache {
     if (size.width < 1f || size.height < 1f) {
         return@drawWithCache onDrawBehind {}
     }
     val radius = size.height / 2f
     val corner = CornerRadius(radius, radius)
 
-    val glassFill = Brush.verticalGradient(
+    val trackFill = Brush.horizontalGradient(
         colors = when {
             isLight -> listOf(
-                Color.White.copy(alpha = 0.90f),
-                Color(0xFFF3F6FC).copy(alpha = 0.80f),
+                Color(0xFFD6EEF8).copy(alpha = 0.90f),
+                Color(0xFFEAF1FA).copy(alpha = 0.92f),
+                Color(0xFFF6DFE9).copy(alpha = 0.90f),
             )
             isAmoled -> listOf(
-                Color(0xFF12141A).copy(alpha = 0.88f),
-                Color(0xFF0A0C10).copy(alpha = 0.92f),
+                Color(0xFF101620).copy(alpha = 0.92f),
+                Color(0xFF161520).copy(alpha = 0.92f),
+                Color(0xFF1D131C).copy(alpha = 0.92f),
             )
             else -> listOf(
-                Color(0xFF222733).copy(alpha = 0.80f),
-                Color(0xFF161922).copy(alpha = 0.84f),
+                Color(0xFF1B2838).copy(alpha = 0.88f),
+                Color(0xFF222736).copy(alpha = 0.90f),
+                Color(0xFF31202C).copy(alpha = 0.88f),
             )
         },
     )
 
     val topSheen = Brush.verticalGradient(
-        0.0f to Color.White.copy(alpha = if (isLight) 0.78f else 0.22f),
-        0.42f to Color.Transparent,
+        0.0f to Color.White.copy(alpha = if (isLight) 0.72f else 0.22f),
+        0.48f to Color.Transparent,
+        1.0f to Color.White.copy(alpha = if (isLight) 0.24f else 0.06f),
     )
 
     val rainbowRim = Brush.horizontalGradient(
         colors = listOf(
-            Color(0xFFFF4D6D).copy(alpha = if (isLight) 0.68f else 0.80f),
-            Color(0xFF4CC9F0).copy(alpha = if (isLight) 0.62f else 0.75f),
-            Color(0xFF72EFDD).copy(alpha = if (isLight) 0.54f else 0.64f),
-            Color(0xFFFFD166).copy(alpha = if (isLight) 0.62f else 0.72f),
-            Color(0xFFC77DFF).copy(alpha = if (isLight) 0.64f else 0.78f),
-            Color(0xFFFF4D6D).copy(alpha = if (isLight) 0.64f else 0.78f),
+            Color(0xFF4CC9F0).copy(alpha = if (isLight) 0.60f else 0.72f),
+            Color(0xFF72EFDD).copy(alpha = if (isLight) 0.50f else 0.62f),
+            Color(0xFFFFD166).copy(alpha = if (isLight) 0.55f else 0.68f),
+            Color(0xFFFF4D6D).copy(alpha = if (isLight) 0.60f else 0.75f),
+            Color(0xFFC77DFF).copy(alpha = if (isLight) 0.58f else 0.72f),
         ),
     )
 
     val strokePx = 1.25.dp.toPx()
 
     onDrawBehind {
-        drawRoundRect(brush = glassFill, cornerRadius = corner)
+        drawRoundRect(brush = trackFill, cornerRadius = corner)
         drawRoundRect(brush = topSheen, cornerRadius = corner)
         drawRoundRect(
             brush = rainbowRim,
@@ -666,7 +705,8 @@ private fun Modifier.rainbowGlassBar(isLight: Boolean, isAmoled: Boolean): Modif
     }
 }
 
-private fun Modifier.rainbowDropletPill(isLight: Boolean): Modifier = drawWithCache {
+/** GPU-cached 3D bulging convex rainbow water-droplet lens that slides smoothly across buttons. */
+private fun Modifier.rainbowDropletLens(isLight: Boolean): Modifier = drawWithCache {
     if (size.width < 1f || size.height < 1f) {
         return@drawWithCache onDrawBehind {}
     }
@@ -675,22 +715,32 @@ private fun Modifier.rainbowDropletPill(isLight: Boolean): Modifier = drawWithCa
     val minDim = size.minDimension.coerceAtLeast(1f)
 
     val dropletBody = Brush.radialGradient(
-        0.00f to Color.White.copy(alpha = if (isLight) 0.58f else 0.26f),
-        0.55f to Color.White.copy(alpha = if (isLight) 0.24f else 0.12f),
-        0.86f to Color(0xFF5A6B82).copy(alpha = if (isLight) 0.20f else 0.34f),
-        1.00f to Color(0xFF2B3545).copy(alpha = if (isLight) 0.30f else 0.48f),
-        center = Offset(size.width * 0.48f, size.height * 0.46f),
-        radius = (size.maxDimension * 0.58f).coerceAtLeast(1f),
+        0.00f to Color.White.copy(alpha = if (isLight) 0.42f else 0.18f),
+        0.56f to Color.White.copy(alpha = if (isLight) 0.22f else 0.09f),
+        0.84f to Color(0xFF5A6B82).copy(alpha = if (isLight) 0.22f else 0.34f),
+        1.00f to Color(0xFF2B3545).copy(alpha = if (isLight) 0.34f else 0.52f),
+        center = Offset(size.width * 0.50f, size.height * 0.48f),
+        radius = (size.maxDimension * 0.55f).coerceAtLeast(1f),
     )
 
-    val topGlow = Brush.radialGradient(
+    val topLeftGlow = Brush.radialGradient(
         colors = listOf(
-            Color.White.copy(alpha = if (isLight) 0.95f else 0.64f),
-            Color.White.copy(alpha = if (isLight) 0.22f else 0.12f),
+            Color.White.copy(alpha = if (isLight) 0.94f else 0.64f),
+            Color.White.copy(alpha = if (isLight) 0.26f else 0.14f),
             Color.Transparent,
         ),
-        center = Offset(size.width * 0.28f, size.height * 0.22f),
-        radius = minDim * 0.62f,
+        center = Offset(size.width * 0.30f, size.height * 0.22f),
+        radius = minDim * 0.54f,
+    )
+
+    val bottomCaustic = Brush.radialGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (isLight) 0.78f else 0.44f),
+            Color(0xFFB8D8FF).copy(alpha = if (isLight) 0.28f else 0.16f),
+            Color.Transparent,
+        ),
+        center = Offset(size.width * 0.52f, size.height * 0.85f),
+        radius = minDim * 0.46f,
     )
 
     val rainbowRim = Brush.sweepGradient(
@@ -707,37 +757,69 @@ private fun Modifier.rainbowDropletPill(isLight: Boolean): Modifier = drawWithCa
 
     val topCrescent = Brush.linearGradient(
         colors = listOf(
-            Color.White.copy(alpha = if (isLight) 0.95f else 0.80f),
+            Color.White.copy(alpha = if (isLight) 0.98f else 0.86f),
             Color.Transparent,
         ),
-        start = Offset(size.width * 0.14f, size.height * 0.12f),
-        end = Offset(size.width * 0.64f, size.height * 0.52f),
+        start = Offset(size.width * 0.16f, size.height * 0.14f),
+        end = Offset(size.width * 0.72f, size.height * 0.52f),
     )
 
-    val rimPx = 1.6.dp.toPx()
-    val arcPx = 1.5.dp.toPx()
-    val insetPx = 2.4.dp.toPx()
+    val bottomCrescent = Brush.linearGradient(
+        colors = listOf(
+            Color.Transparent,
+            Color.White.copy(alpha = if (isLight) 0.92f else 0.62f),
+            Color.Transparent,
+        ),
+        start = Offset(size.width * 0.22f, size.height * 0.86f),
+        end = Offset(size.width * 0.78f, size.height * 0.86f),
+    )
+
+    val rimPx = 1.65.dp.toPx()
+    val crescentPx = 2.0.dp.toPx()
+    val insetPx = 3.0.dp.toPx()
 
     onDrawBehind {
         drawRoundRect(brush = dropletBody, cornerRadius = corner)
-        drawRoundRect(brush = topGlow, cornerRadius = corner)
+        drawRoundRect(brush = topLeftGlow, cornerRadius = corner)
+        drawRoundRect(brush = bottomCaustic, cornerRadius = corner)
         drawRoundRect(brush = rainbowRim, cornerRadius = corner, style = Stroke(width = rimPx))
+
         val arcW = (size.width - insetPx * 2f).coerceAtLeast(4f)
         val arcH = (size.height - insetPx * 2f).coerceAtLeast(4f)
         drawArc(
             brush = topCrescent,
             startAngle = 195f,
-            sweepAngle = 90f,
+            sweepAngle = 102f,
             useCenter = false,
             topLeft = Offset(insetPx, insetPx),
             size = Size(arcW, arcH),
-            style = Stroke(width = arcPx, cap = StrokeCap.Round),
+            style = Stroke(width = crescentPx, cap = StrokeCap.Round),
+        )
+        drawArc(
+            brush = bottomCrescent,
+            startAngle = 38f,
+            sweepAngle = 104f,
+            useCenter = false,
+            topLeft = Offset(insetPx, insetPx),
+            size = Size(arcW, arcH),
+            style = Stroke(width = crescentPx * 0.85f, cap = StrokeCap.Round),
         )
     }
 }
 
+private data class DropletActionSpec(
+    val icon: ImageVector,
+    val label: String,
+    val active: Boolean,
+    val activeColor: Color?,
+    val flourish: Flourish,
+    val description: String,
+    val onClick: () -> Unit,
+)
+
 @Composable
 private fun PlayerActions(state: PlayerState) {
+    val c = MaterialTheme.colorScheme
     val context = LocalContext.current
     val item = state.current
     val isLight = !isSystemInDarkTheme() && ThemeSettings.mode != "dark" && ThemeSettings.mode != "amoled"
@@ -745,199 +827,313 @@ private fun PlayerActions(state: PlayerState) {
     val signedIn = state.accountState != null
     val like = state.currentLike
     val likes = state.displayLikes
-    var lastLikes by remember { mutableStateOf(likes) }
-    val rising = likes >= lastLikes
-    SideEffect { lastLikes = likes }
+    val dislikes = state.displayDislikes
 
-    val dividerColor = if (isLight) Color.Black.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.13f)
+    val likeActiveColor = if (isLight) Color(0xFFE52D27) else Color(0xFFFF3B5C)
 
-    Box(
-        Modifier
-            .padding(top = 12.dp)
-            .bleed(20.dp)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .height(42.dp)
-                .shadow(
-                    elevation = if (isLight) 6.dp else 10.dp,
-                    shape = CircleShape,
-                    ambientColor = Color.Black.copy(alpha = if (isLight) 0.10f else 0.38f),
-                    spotColor = Color.Black.copy(alpha = if (isLight) 0.12f else 0.42f),
-                )
-                .clip(CircleShape)
-                .rainbowGlassBar(isLight = isLight, isAmoled = isAmoled)
-                .padding(horizontal = 4.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // 20A: Like sits inside the glossy 3D Rainbow Water-Droplet lens
-            DropletActionItem(
+    val actions = buildList {
+        add(
+            DropletActionSpec(
                 icon = if (like == LikeStatus.Like) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
                 label = likes.takeIf { it > 0 }?.let { formatCount(it) } ?: I18n.t("like", "Like"),
                 active = like == LikeStatus.Like,
-                showDroplet = true,
+                activeColor = likeActiveColor,
                 flourish = Flourish.Pop,
-                labelRollsUp = rising,
-                isLight = isLight,
                 description = "Like",
-            ) {
-                state.toggleLike()
-            }
-
-            ActionDivider(dividerColor)
-
-            // Dislike
-            DropletActionItem(
+                onClick = { state.toggleLike() },
+            ),
+        )
+        add(
+            DropletActionSpec(
                 icon = if (like == LikeStatus.Dislike) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
-                label = state.displayDislikes.takeIf { it >= 0 }?.let { formatCount(it) },
+                label = dislikes.takeIf { it >= 0 }?.let { formatCount(it) } ?: I18n.t("dislike", "Dislike"),
                 active = like == LikeStatus.Dislike,
-                showDroplet = like == LikeStatus.Dislike,
+                activeColor = null,
                 flourish = Flourish.Droop,
-                isLight = isLight,
                 description = "Dislike",
-            ) {
-                state.toggleDislike()
-            }
-
-            ActionDivider(dividerColor)
-
-            // Save
-            DropletActionItem(
+                onClick = { state.toggleDislike() },
+            ),
+        )
+        add(
+            DropletActionSpec(
                 icon = if (state.inWatchLater) Icons.Rounded.WatchLater else Icons.Outlined.WatchLater,
                 label = if (state.inWatchLater) I18n.t("saved", "Saved") else I18n.t("save", "Save"),
                 active = state.inWatchLater,
-                showDroplet = state.inWatchLater,
+                activeColor = c.primary,
                 flourish = Flourish.Drop,
-                isLight = isLight,
                 description = "Save to Watch later",
-            ) {
-                if (signedIn) state.toggleWatchLater()
-                else state.actionMessage = "Sign in to save videos"
-            }
-
-            if (item != null) {
-                ActionDivider(dividerColor)
-
-                // Download
-                DropletActionItem(
+                onClick = {
+                    if (signedIn) state.toggleWatchLater()
+                    else state.actionMessage = "Sign in to save videos"
+                },
+            ),
+        )
+        if (item != null) {
+            add(
+                DropletActionSpec(
                     icon = Icons.Rounded.Download,
                     label = if (item.localUri != null) I18n.t("downloaded", "Saved") else I18n.t("download", "Download"),
                     active = item.localUri != null,
-                    showDroplet = item.localUri != null,
+                    activeColor = c.primary,
                     flourish = Flourish.Pop,
-                    isLight = isLight,
                     description = "Download video",
-                ) {
-                    if (item.localUri != null) {
-                        state.actionMessage = "Playing from your downloads"
-                    } else if (state.isMusicMode) {
-                        val queued = Downloads.enqueueMusic(item)
-                        state.actionMessage = if (queued) {
-                            "Downloading audio: ${item.title}"
+                    onClick = {
+                        if (item.localUri != null) {
+                            state.actionMessage = "Playing from your downloads"
+                        } else if (state.isMusicMode) {
+                            val queued = Downloads.enqueueMusic(item)
+                            state.actionMessage = if (queued) {
+                                "Downloading audio: ${item.title}"
+                            } else {
+                                "Already queued or downloaded"
+                            }
                         } else {
-                            "Already queued or downloaded"
+                            state.downloadFor = item
                         }
-                    } else {
-                        state.downloadFor = item
-                    }
-                }
-
-                ActionDivider(dividerColor)
-
-                // Share
-                DropletActionItem(
+                    },
+                ),
+            )
+            add(
+                DropletActionSpec(
                     icon = Icons.Rounded.Share,
                     label = I18n.t("share", "Share"),
                     active = false,
-                    showDroplet = false,
+                    activeColor = null,
                     flourish = Flourish.Pop,
-                    isLight = isLight,
                     description = "Share video",
-                ) {
-                    val url = "https://youtu.be/${item.id}"
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, url)
-                    }
-                    context.startActivity(Intent.createChooser(intent, item.title))
+                    onClick = {
+                        val url = "https://youtu.be/${item.id}"
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, url)
+                        }
+                        context.startActivity(Intent.createChooser(intent, item.title))
+                    },
+                ),
+            )
+        }
+    }
+
+    val slotCount = actions.size
+    if (slotCount == 0) return
+
+    val latestActions by rememberUpdatedState(actions)
+    val trackHeight = 52.dp
+    val dropletHeight = 60.dp
+    val dividerColor = if (isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.12f)
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .padding(top = 12.dp)
+            .fillMaxWidth()
+            .height(dropletHeight),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val density = LocalDensity.current
+        val padPx = with(density) { 8.dp.toPx() }
+        val slotWidthPx = ((constraints.maxWidth.toFloat() - padPx).coerceAtLeast(1f)) / slotCount
+        val dropletHeightPx = with(density) { dropletHeight.toPx() }
+        val dropletWidthDp = with(density) { maxOf(dropletHeightPx * 1.06f, slotWidthPx * 1.02f).toDp() }
+        val dropletWidthPx = with(density) { dropletWidthDp.toPx() }
+        val dropletCenterOffsetPx = (slotWidthPx - dropletWidthPx) / 2f
+        val dragTriggerPx = with(density) { 8.dp.toPx() }
+
+        val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
+        val animationScope = rememberCoroutineScope()
+        val view = LocalView.current
+        val vibrator = remember(view.context) {
+            view.context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+
+        val offsetAnimation = remember { Animatable(0f) }
+        val panelOffset by remember(density) {
+            derivedStateOf {
+                val fraction = (offsetAnimation.value / constraints.maxWidth.coerceAtLeast(1)).fastCoerceIn(-1f, 1f)
+                with(density) {
+                    3.dp.toPx() * fraction.sign * EaseOut.transform(abs(fraction))
                 }
             }
         }
-    }
-}
+        val dragTracker = remember { object { var distance = 0f } }
 
-@Composable
-private fun ActionDivider(color: Color) {
-    Box(
-        Modifier
-            .width(1.dp)
-            .height(18.dp)
-            .background(color),
-    )
-}
-
-private fun Modifier.bleed(x: Dp) = layout { measurable, constraints ->
-    val extra = (x * 2).roundToPx()
-    val placeable = measurable.measure(
-        constraints.copy(minWidth = constraints.minWidth + extra, maxWidth = constraints.maxWidth + extra),
-    )
-    layout(placeable.width - extra, placeable.height) { placeable.place(-extra / 2, 0) }
-}
-
-@Composable
-private fun DropletActionItem(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String?,
-    active: Boolean,
-    showDroplet: Boolean,
-    flourish: Flourish,
-    isLight: Boolean,
-    description: String,
-    labelRollsUp: Boolean = true,
-    onClick: () -> Unit,
-) {
-    val c = MaterialTheme.colorScheme
-    val tint by animateColorAsState(
-        when {
-            active -> if (isLight) Color(0xFF0E1015) else Color.White
-            isLight -> Color(0xFF1F2430)
-            else -> Color.White.copy(alpha = 0.90f)
-        },
-        tween(180),
-        label = "dropletInk",
-    )
-    Row(
-        modifier = Modifier
-            .squishOn(active)
-            .height(36.dp)
-            .pressable(onClick = onClick)
-            .clip(CircleShape)
-            .then(
-                if (showDroplet) {
-                    Modifier
-                        .rainbowDropletPill(isLight = isLight)
-                        .padding(horizontal = 13.dp)
-                } else {
-                    Modifier.padding(horizontal = 11.dp)
+        val dampedDragAnimation = remember(animationScope, slotCount) {
+            DampedDragAnimation(
+                animationScope = animationScope,
+                initialValue = 0f,
+                valueRange = 0f..(slotCount - 1).toFloat(),
+                visibilityThreshold = 0.001f,
+                initialScale = 1f,
+                pressedScale = 1.12f,
+                onDragStarted = {
+                    dragTracker.distance = 0f
+                    view.actionBarHaptic(vibrator, 10L, 115)
+                },
+                onDragStopped = {
+                    val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, slotCount - 1)
+                    animateToValue(targetIndex.toFloat())
+                    animationScope.launch {
+                        offsetAnimation.animateTo(0f, spring(1f, 320f, 0.5f))
+                    }
+                    if (dragTracker.distance > dragTriggerPx) {
+                        view.actionBarHaptic(vibrator, 14L, 155)
+                        latestActions.getOrNull(targetIndex)?.onClick?.invoke()
+                    }
+                },
+                onDrag = { _, dragAmount ->
+                    dragTracker.distance += abs(dragAmount.x)
+                    val before = targetValue.fastRoundToInt()
+                    updateValue(
+                        (targetValue + dragAmount.x / slotWidthPx * if (isLtr) 1f else -1f)
+                            .fastCoerceIn(0f, (slotCount - 1).toFloat()),
+                    )
+                    if (targetValue.fastRoundToInt() != before) {
+                        view.actionBarHaptic(vibrator, 9L, 120)
+                    }
+                    animationScope.launch {
+                        offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
+                    }
                 },
             )
-            .animateContentSize(spring(dampingRatio = 0.72f, stiffness = 480f)),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FlourishIcon(
-            icon,
-            description,
-            active = active,
-            kind = flourish,
-            tint = if (active && description == "Like") Color(0xFFFF2D55) else tint,
-            size = 17.dp,
-            sparkColor = c.primary,
+        }
+
+        LaunchedEffect(item?.id) {
+            dampedDragAnimation.animateToValue(0f)
+        }
+
+        val activeVisualIndex = dampedDragAnimation.value.fastRoundToInt().fastCoerceIn(0, slotCount - 1)
+
+        // Full-width 3D Frosted Liquid Glass Track (52.dp)
+        Box(
+            Modifier
+                .graphicsLayer { translationX = panelOffset }
+                .shadow(
+                    elevation = if (isLight) 7.dp else 9.dp,
+                    shape = CircleShape,
+                    ambientColor = Color.Black.copy(alpha = if (isLight) 0.14f else 0.36f),
+                    spotColor = Color.Black.copy(alpha = if (isLight) 0.16f else 0.42f),
+                )
+                .clip(CircleShape)
+                .rainbowFrostedTrack(isLight = isLight, isAmoled = isAmoled)
+                .height(trackHeight)
+                .fillMaxWidth(),
         )
-        if (label != null) {
-            Spacer(Modifier.width(5.dp))
-            RollingText(label, tint, up = labelRollsUp, fontSize = 12.sp)
+
+        // Bulging 3D Convex Rainbow Water-Droplet Lens (60.dp, draggable across all 5 actions)
+        Box(
+            Modifier
+                .padding(horizontal = 4.dp)
+                .graphicsLayer {
+                    val slotX = if (isLtr) {
+                        dampedDragAnimation.value * slotWidthPx
+                    } else {
+                        (slotCount - 1f - dampedDragAnimation.value) * slotWidthPx
+                    }
+                    translationX = slotX + dropletCenterOffsetPx + panelOffset
+                    scaleX = dampedDragAnimation.scaleX
+                    scaleY = dampedDragAnimation.scaleY
+                    val velocity = dampedDragAnimation.velocity / 10f
+                    scaleX /= 1f - (velocity * 0.65f).fastCoerceIn(-0.18f, 0.18f)
+                    scaleY *= 1f - (velocity * 0.22f).fastCoerceIn(-0.18f, 0.18f)
+                }
+                .shadow(
+                    elevation = if (isLight) 8.dp else 10.dp,
+                    shape = CircleShape,
+                    ambientColor = Color.Black.copy(alpha = if (isLight) 0.18f else 0.42f),
+                    spotColor = Color.Black.copy(alpha = if (isLight) 0.22f else 0.48f),
+                )
+                .clip(CircleShape)
+                .rainbowDropletLens(isLight = isLight)
+                .height(dropletHeight)
+                .width(dropletWidthDp),
+        )
+
+        // 5 evenly spaced vertical icon + label action slots (tap OR drag-and-drop droplet onto any slot)
+        Row(
+            Modifier
+                .graphicsLayer { translationX = panelOffset }
+                .then(dampedDragAnimation.modifier)
+                .height(trackHeight)
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            actions.forEachIndexed { index, action ->
+                val isLensHere = index == activeVisualIndex
+                val inkColor by animateColorAsState(
+                    targetValue = when {
+                        action.active && action.activeColor != null -> action.activeColor
+                        action.active -> if (isLight) Color(0xFF0E1015) else Color.White
+                        isLensHere -> if (isLight) Color(0xFF0E1015) else Color.White
+                        isLight -> Color(0xFF1F2430).copy(alpha = 0.88f)
+                        else -> Color.White.copy(alpha = 0.86f)
+                    },
+                    animationSpec = tween(160),
+                    label = "actionSlotInk",
+                )
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = null,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = {
+                                view.actionBarHaptic(vibrator, 10L, 125)
+                                dampedDragAnimation.animateToValue(index.toFloat())
+                                action.onClick()
+                            },
+                        )
+                        .graphicsLayer {
+                            val s = if (isLensHere) 1.07f else 1f
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .padding(horizontal = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    FlourishIcon(
+                        icon = action.icon,
+                        contentDescription = action.description,
+                        active = action.active,
+                        kind = action.flourish,
+                        tint = inkColor,
+                        size = 18.dp,
+                        sparkColor = action.activeColor ?: c.primary,
+                    )
+                    BasicText(
+                        text = action.label,
+                        modifier = Modifier.fillMaxWidth(),
+                        style = TextStyle(
+                            color = inkColor,
+                            fontSize = 10.5.sp,
+                            letterSpacing = (-0.15).sp,
+                            fontWeight = if (isLensHere || action.active) FontWeight.Bold else FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                        autoSize = TextAutoSize.StepBased(
+                            minFontSize = 8.5.sp,
+                            maxFontSize = 10.5.sp,
+                            stepSize = 0.5.sp,
+                        ),
+                    )
+                }
+
+                if (index < slotCount - 1) {
+                    val hideDivider = index == activeVisualIndex || index + 1 == activeVisualIndex
+                    Box(
+                        Modifier
+                            .width(1.dp)
+                            .height(20.dp)
+                            .background(if (hideDivider) Color.Transparent else dividerColor),
+                    )
+                }
+            }
         }
     }
 }
@@ -1813,7 +2009,7 @@ private fun MusicLyricsPanel(
                         "No lyrics available for this song.",
                         color = c.onSurfaceVariant,
                         fontSize = 14.sp,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        textAlign = TextAlign.Center,
                     )
                 }
                 lyrics.synced -> SyncedLyrics(
@@ -1863,7 +2059,7 @@ private fun SyncedLyrics(
         val visible = info.visibleItemsInfo.firstOrNull { it.index == current }
         if (visible != null) {
             val delta = visible.offset + visible.size / 2f - center
-            if (kotlin.math.abs(delta) > 1f) {
+            if (abs(delta) > 1f) {
                 listState.animateScrollBy(
                     delta,
                     spring(dampingRatio = 0.9f, stiffness = 210f),
@@ -1938,7 +2134,7 @@ private fun SyncedLyrics(
 
 private fun transliterate(text: String): String {
     if (text.isBlank()) return text
-    if (android.os.Build.VERSION.SDK_INT < 29) return text
+    if (Build.VERSION.SDK_INT < 29) return text
     return runCatching {
         android.icu.text.Transliterator.getInstance("Any-Latin; Latin-ASCII").transliterate(text)
     }.getOrDefault(text)
