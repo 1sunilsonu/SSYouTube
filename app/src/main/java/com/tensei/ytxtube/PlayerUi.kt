@@ -101,12 +101,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -608,62 +613,272 @@ private fun SubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
     }
 }
 
+private fun Modifier.rainbowGlassBar(isLight: Boolean, isAmoled: Boolean): Modifier = drawWithCache {
+    if (size.width < 1f || size.height < 1f) {
+        return@drawWithCache onDrawBehind {}
+    }
+    val radius = size.height / 2f
+    val corner = CornerRadius(radius, radius)
+
+    val glassFill = Brush.verticalGradient(
+        colors = when {
+            isLight -> listOf(
+                Color.White.copy(alpha = 0.90f),
+                Color(0xFFF3F6FC).copy(alpha = 0.80f),
+            )
+            isAmoled -> listOf(
+                Color(0xFF12141A).copy(alpha = 0.88f),
+                Color(0xFF0A0C10).copy(alpha = 0.92f),
+            )
+            else -> listOf(
+                Color(0xFF222733).copy(alpha = 0.80f),
+                Color(0xFF161922).copy(alpha = 0.84f),
+            )
+        },
+    )
+
+    val topSheen = Brush.verticalGradient(
+        0.0f to Color.White.copy(alpha = if (isLight) 0.78f else 0.22f),
+        0.42f to Color.Transparent,
+    )
+
+    val rainbowRim = Brush.horizontalGradient(
+        colors = listOf(
+            Color(0xFFFF4D6D).copy(alpha = if (isLight) 0.68f else 0.80f),
+            Color(0xFF4CC9F0).copy(alpha = if (isLight) 0.62f else 0.75f),
+            Color(0xFF72EFDD).copy(alpha = if (isLight) 0.54f else 0.64f),
+            Color(0xFFFFD166).copy(alpha = if (isLight) 0.62f else 0.72f),
+            Color(0xFFC77DFF).copy(alpha = if (isLight) 0.64f else 0.78f),
+            Color(0xFFFF4D6D).copy(alpha = if (isLight) 0.64f else 0.78f),
+        ),
+    )
+
+    val strokePx = 1.25.dp.toPx()
+
+    onDrawBehind {
+        drawRoundRect(brush = glassFill, cornerRadius = corner)
+        drawRoundRect(brush = topSheen, cornerRadius = corner)
+        drawRoundRect(
+            brush = rainbowRim,
+            cornerRadius = corner,
+            style = Stroke(width = strokePx),
+        )
+    }
+}
+
+private fun Modifier.rainbowDropletPill(isLight: Boolean): Modifier = drawWithCache {
+    if (size.width < 1f || size.height < 1f) {
+        return@drawWithCache onDrawBehind {}
+    }
+    val radius = size.height / 2f
+    val corner = CornerRadius(radius, radius)
+    val minDim = size.minDimension.coerceAtLeast(1f)
+
+    val dropletBody = Brush.radialGradient(
+        0.00f to Color.White.copy(alpha = if (isLight) 0.58f else 0.26f),
+        0.55f to Color.White.copy(alpha = if (isLight) 0.24f else 0.12f),
+        0.86f to Color(0xFF5A6B82).copy(alpha = if (isLight) 0.20f else 0.34f),
+        1.00f to Color(0xFF2B3545).copy(alpha = if (isLight) 0.30f else 0.48f),
+        center = Offset(size.width * 0.48f, size.height * 0.46f),
+        radius = (size.maxDimension * 0.58f).coerceAtLeast(1f),
+    )
+
+    val topGlow = Brush.radialGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (isLight) 0.95f else 0.64f),
+            Color.White.copy(alpha = if (isLight) 0.22f else 0.12f),
+            Color.Transparent,
+        ),
+        center = Offset(size.width * 0.28f, size.height * 0.22f),
+        radius = minDim * 0.62f,
+    )
+
+    val rainbowRim = Brush.sweepGradient(
+        colors = listOf(
+            Color(0xFFFF4D6D),
+            Color(0xFFFFD166),
+            Color(0xFF72EFDD),
+            Color(0xFF4CC9F0),
+            Color(0xFFC77DFF),
+            Color(0xFFFF4D6D),
+        ),
+        center = Offset(size.width / 2f, size.height / 2f),
+    )
+
+    val topCrescent = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (isLight) 0.95f else 0.80f),
+            Color.Transparent,
+        ),
+        start = Offset(size.width * 0.14f, size.height * 0.12f),
+        end = Offset(size.width * 0.64f, size.height * 0.52f),
+    )
+
+    val rimPx = 1.6.dp.toPx()
+    val arcPx = 1.5.dp.toPx()
+    val insetPx = 2.4.dp.toPx()
+
+    onDrawBehind {
+        drawRoundRect(brush = dropletBody, cornerRadius = corner)
+        drawRoundRect(brush = topGlow, cornerRadius = corner)
+        drawRoundRect(brush = rainbowRim, cornerRadius = corner, style = Stroke(width = rimPx))
+        val arcW = (size.width - insetPx * 2f).coerceAtLeast(4f)
+        val arcH = (size.height - insetPx * 2f).coerceAtLeast(4f)
+        drawArc(
+            brush = topCrescent,
+            startAngle = 195f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(insetPx, insetPx),
+            size = Size(arcW, arcH),
+            style = Stroke(width = arcPx, cap = StrokeCap.Round),
+        )
+    }
+}
+
 @Composable
 private fun PlayerActions(state: PlayerState) {
     val context = LocalContext.current
     val item = state.current
-    Row(
+    val isLight = !isSystemInDarkTheme() && ThemeSettings.mode != "dark" && ThemeSettings.mode != "amoled"
+    val isAmoled = ThemeSettings.mode == "amoled"
+    val signedIn = state.accountState != null
+    val like = state.currentLike
+    val likes = state.displayLikes
+    var lastLikes by remember { mutableStateOf(likes) }
+    val rising = likes >= lastLikes
+    SideEffect { lastLikes = likes }
+
+    val dividerColor = if (isLight) Color.Black.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.13f)
+
+    Box(
         Modifier
-            .padding(top = 10.dp)
+            .padding(top = 12.dp)
             .bleed(20.dp)
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        AccountActions(state)
-        if (item != null) {
-            ActionPill(
-                icon = Icons.Rounded.Download,
-                label = if (item.localUri != null) I18n.t("downloaded", "Downloaded") else I18n.t("download", "Download"),
-                active = item.localUri != null,
+        Row(
+            modifier = Modifier
+                .height(42.dp)
+                .shadow(
+                    elevation = if (isLight) 6.dp else 10.dp,
+                    shape = CircleShape,
+                    ambientColor = Color.Black.copy(alpha = if (isLight) 0.10f else 0.38f),
+                    spotColor = Color.Black.copy(alpha = if (isLight) 0.12f else 0.42f),
+                )
+                .clip(CircleShape)
+                .rainbowGlassBar(isLight = isLight, isAmoled = isAmoled)
+                .padding(horizontal = 4.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 20A: Like sits inside the glossy 3D Rainbow Water-Droplet lens
+            DropletActionItem(
+                icon = if (like == LikeStatus.Like) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
+                label = likes.takeIf { it > 0 }?.let { formatCount(it) } ?: I18n.t("like", "Like"),
+                active = like == LikeStatus.Like,
+                showDroplet = true,
                 flourish = Flourish.Pop,
-                shape = RoundedCornerShape(18.dp),
-                description = "Download video",
+                labelRollsUp = rising,
+                isLight = isLight,
+                description = "Like",
             ) {
-                if (item.localUri != null) {
-                    state.actionMessage = "Playing from your downloads"
-                } else if (state.isMusicMode) {
-                    val queued = Downloads.enqueueMusic(item)
-                    state.actionMessage = if (queued) {
-                        "Downloading audio: ${item.title}"
-                    } else {
-                        "Already queued or downloaded"
-                    }
-                } else {
-                    state.downloadFor = item
-                }
+                state.toggleLike()
             }
-            ActionPill(
-                icon = Icons.Rounded.Share,
-                label = I18n.t("share", "Share"),
-                active = false,
-                flourish = Flourish.Pop,
-                shape = RoundedCornerShape(18.dp),
-                description = "Share video",
+
+            ActionDivider(dividerColor)
+
+            // Dislike
+            DropletActionItem(
+                icon = if (like == LikeStatus.Dislike) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
+                label = state.displayDislikes.takeIf { it >= 0 }?.let { formatCount(it) },
+                active = like == LikeStatus.Dislike,
+                showDroplet = like == LikeStatus.Dislike,
+                flourish = Flourish.Droop,
+                isLight = isLight,
+                description = "Dislike",
             ) {
-                val url = "https://youtu.be/${item.id}"
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, url)
+                state.toggleDislike()
+            }
+
+            ActionDivider(dividerColor)
+
+            // Save
+            DropletActionItem(
+                icon = if (state.inWatchLater) Icons.Rounded.WatchLater else Icons.Outlined.WatchLater,
+                label = if (state.inWatchLater) I18n.t("saved", "Saved") else I18n.t("save", "Save"),
+                active = state.inWatchLater,
+                showDroplet = state.inWatchLater,
+                flourish = Flourish.Drop,
+                isLight = isLight,
+                description = "Save to Watch later",
+            ) {
+                if (signedIn) state.toggleWatchLater()
+                else state.actionMessage = "Sign in to save videos"
+            }
+
+            if (item != null) {
+                ActionDivider(dividerColor)
+
+                // Download
+                DropletActionItem(
+                    icon = Icons.Rounded.Download,
+                    label = if (item.localUri != null) I18n.t("downloaded", "Saved") else I18n.t("download", "Download"),
+                    active = item.localUri != null,
+                    showDroplet = item.localUri != null,
+                    flourish = Flourish.Pop,
+                    isLight = isLight,
+                    description = "Download video",
+                ) {
+                    if (item.localUri != null) {
+                        state.actionMessage = "Playing from your downloads"
+                    } else if (state.isMusicMode) {
+                        val queued = Downloads.enqueueMusic(item)
+                        state.actionMessage = if (queued) {
+                            "Downloading audio: ${item.title}"
+                        } else {
+                            "Already queued or downloaded"
+                        }
+                    } else {
+                        state.downloadFor = item
+                    }
                 }
-                context.startActivity(Intent.createChooser(intent, item.title))
+
+                ActionDivider(dividerColor)
+
+                // Share
+                DropletActionItem(
+                    icon = Icons.Rounded.Share,
+                    label = I18n.t("share", "Share"),
+                    active = false,
+                    showDroplet = false,
+                    flourish = Flourish.Pop,
+                    isLight = isLight,
+                    description = "Share video",
+                ) {
+                    val url = "https://youtu.be/${item.id}"
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, url)
+                    }
+                    context.startActivity(Intent.createChooser(intent, item.title))
+                }
             }
         }
     }
 }
 
-private fun Modifier.bleed(x: androidx.compose.ui.unit.Dp) = layout { measurable, constraints ->
+@Composable
+private fun ActionDivider(color: Color) {
+    Box(
+        Modifier
+            .width(1.dp)
+            .height(18.dp)
+            .background(color),
+    )
+}
+
+private fun Modifier.bleed(x: Dp) = layout { measurable, constraints ->
     val extra = (x * 2).roundToPx()
     val placeable = measurable.measure(
         constraints.copy(minWidth = constraints.minWidth + extra, maxWidth = constraints.maxWidth + extra),
@@ -672,105 +887,57 @@ private fun Modifier.bleed(x: androidx.compose.ui.unit.Dp) = layout { measurable
 }
 
 @Composable
-private fun AccountActions(state: PlayerState) {
-    val signedIn = state.accountState != null
-    val like = state.currentLike
-    val likes = state.displayLikes
-    var lastLikes by remember { mutableStateOf(likes) }
-    val rising = likes >= lastLikes
-    SideEffect { lastLikes = likes }
-    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        ActionPill(
-            icon = if (like == LikeStatus.Like) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
-            label = likes.takeIf { it > 0 }?.let { formatCount(it) },
-            active = like == LikeStatus.Like,
-            flourish = Flourish.Pop,
-            labelRollsUp = rising,
-            shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 6.dp, bottomEnd = 6.dp),
-            description = "Like",
-        ) {
-            state.toggleLike()
-        }
-        ActionPill(
-            icon = if (like == LikeStatus.Dislike) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
-            label = state.displayDislikes.takeIf { it >= 0 }?.let { formatCount(it) },
-            active = like == LikeStatus.Dislike,
-            flourish = Flourish.Droop,
-            shape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp),
-            description = "Dislike",
-        ) {
-            state.toggleDislike()
-        }
-    }
-    ActionPill(
-        icon = if (state.inWatchLater) Icons.Rounded.WatchLater else Icons.Outlined.WatchLater,
-        label = if (state.inWatchLater) I18n.t("saved", "Saved") else I18n.t("save", "Save"),
-        active = state.inWatchLater,
-        flourish = Flourish.Drop,
-        shape = RoundedCornerShape(18.dp),
-        description = "Save to Watch later",
-    ) {
-        if (signedIn) state.toggleWatchLater()
-        else state.actionMessage = "Sign in to save videos"
-    }
-}
-
-@Composable
-private fun ActionPill(
+private fun DropletActionItem(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String?,
     active: Boolean,
+    showDroplet: Boolean,
     flourish: Flourish,
-    shape: androidx.compose.ui.graphics.Shape,
+    isLight: Boolean,
     description: String,
     labelRollsUp: Boolean = true,
     onClick: () -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
-    val isLight = !isSystemInDarkTheme() && ThemeSettings.mode != "dark" && ThemeSettings.mode != "amoled"
-    val isAmoled = ThemeSettings.mode == "amoled"
-
-    val pillBg by animateColorAsState(
-        when {
-            active -> c.primary
-            isLight -> Color.White.copy(alpha = 0.88f)
-            isAmoled -> Color(0xFF14161C)
-            else -> Color(0xFF1E222B).copy(alpha = 0.88f)
-        },
-        tween(200),
-        label = "pillBg",
-    )
     val tint by animateColorAsState(
         when {
-            active -> Color.White
-            isLight -> Color(0xFF111318)
-            else -> Color.White
+            active -> if (isLight) Color(0xFF0E1015) else Color.White
+            isLight -> Color(0xFF1F2430)
+            else -> Color.White.copy(alpha = 0.90f)
         },
-        tween(200),
-        label = "pillInk",
+        tween(180),
+        label = "dropletInk",
     )
-    val borderColor = when {
-        active -> Color.White.copy(alpha = 0.35f)
-        isLight -> Color.Black.copy(alpha = 0.08f)
-        else -> Color.White.copy(alpha = 0.14f)
-    }
-
     Row(
         modifier = Modifier
             .squishOn(active)
             .height(36.dp)
             .pressable(onClick = onClick)
-            .clip(shape)
-            .background(pillBg)
-            .border(1.dp, borderColor, shape)
-            .animateContentSize(spring(dampingRatio = 0.7f, stiffness = 500f))
-            .padding(horizontal = 12.dp),
+            .clip(CircleShape)
+            .then(
+                if (showDroplet) {
+                    Modifier
+                        .rainbowDropletPill(isLight = isLight)
+                        .padding(horizontal = 13.dp)
+                } else {
+                    Modifier.padding(horizontal = 11.dp)
+                },
+            )
+            .animateContentSize(spring(dampingRatio = 0.72f, stiffness = 480f)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FlourishIcon(icon, description, active = active, kind = flourish, tint = tint, size = 18.dp, sparkColor = c.primary)
+        FlourishIcon(
+            icon,
+            description,
+            active = active,
+            kind = flourish,
+            tint = if (active && description == "Like") Color(0xFFFF2D55) else tint,
+            size = 17.dp,
+            sparkColor = c.primary,
+        )
         if (label != null) {
             Spacer(Modifier.width(5.dp))
-            RollingText(label, tint, up = labelRollsUp, fontSize = 12.5.sp)
+            RollingText(label, tint, up = labelRollsUp, fontSize = 12.sp)
         }
     }
 }
