@@ -118,6 +118,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -483,7 +486,7 @@ fun YtxTubeApp() {
     val pageBackdrop = rememberLayerBackdrop()
     val playerBackdrop = rememberLayerBackdrop()
 
-    // Keep screen awake only when actively watching video (let screen turn off for all-day audio playback)
+    // Keep screen awake only when actively watching video (let screen turn off for audio playback)
     val rootView = LocalView.current
     val keepScreenAwake = player.isPlaying && !player.isMusicMode && !AudioOnly.enabled
     DisposableEffect(keepScreenAwake) {
@@ -678,6 +681,49 @@ fun YtxTubeApp() {
 
     val density = LocalDensity.current
 
+    // Scroll-aware compact Liquid Glass navigation bar (Option 1: smooth scale down on scroll down, expand on scroll up)
+    var navBarCompact by remember { mutableStateOf(false) }
+    val navScrollDownThresholdPx = with(density) { 16.dp.toPx() }
+    val navScrollUpThresholdPx = with(density) { 10.dp.toPx() }
+    val navScrollConnection = remember(navScrollDownThresholdPx, navScrollUpThresholdPx) {
+        object : NestedScrollConnection {
+            private var accY = 0f
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                val dy = if (consumed.y != 0f) consumed.y else if (available.y > 0f) available.y else 0f
+                if (abs(dy) < 0.5f) return Offset.Zero
+                if ((dy < 0f && accY > 0f) || (dy > 0f && accY < 0f)) {
+                    accY = 0f
+                }
+                accY += dy
+                if (accY <= -navScrollDownThresholdPx) {
+                    if (!navBarCompact) navBarCompact = true
+                    accY = 0f
+                } else if (accY >= navScrollUpThresholdPx) {
+                    if (navBarCompact) navBarCompact = false
+                    accY = 0f
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(tab, openSearch, openChannel, openPlaylist, openAllSubscriptions, scrollToTop[tab]) {
+        navBarCompact = false
+    }
+    val isNavCompact = navBarCompact && tab != Tab.Shorts
+    val miniCompactShiftState = animateFloatAsState(
+        targetValue = if (isNavCompact) 1f else 0f,
+        animationSpec = if (reduced) snap() else spring(
+            dampingRatio = 0.80f,
+            stiffness = 380f,
+        ),
+        label = "miniNavCompactShift",
+    )
+
     LaunchedEffect(player.expanded, player.current?.id) {
         if (player.current == null) morph.progress.snapTo(0f) else morph.animateTo(player.expanded, reduced)
     }
@@ -753,6 +799,7 @@ fun YtxTubeApp() {
             Box(
                 Modifier
                     .fillMaxSize()
+                    .nestedScroll(navScrollConnection)
                     .then(if (glassEnabled) Modifier.layerBackdrop(pageBackdrop) else Modifier)
                     .background(c.surface)
                     .then(
@@ -932,7 +979,7 @@ fun YtxTubeApp() {
                             .padding(start = 16.dp, end = 16.dp, bottom = navTop + MiniGap)
                             .widthIn(max = MiniWidth)
                             .graphicsLayer {
-                                translationY = dismiss.value
+                                translationY = dismiss.value + miniCompactShiftState.value * 11.dp.toPx()
                                 alpha = (if (showPlayer) 0f else 1f) * (1f - (dismiss.value / (dismissDistance * 1.6f)).coerceIn(0f, 1f))
                             }
                             .draggable(
@@ -985,7 +1032,7 @@ fun YtxTubeApp() {
                                 }
                             }
                             .graphicsLayer {
-                                translationY = dismiss.value
+                                translationY = dismiss.value + miniCompactShiftState.value * 11.dp.toPx()
                                 alpha = (if (showPlayer) 0f else 1f) * (1f - (dismiss.value / (dismissDistance * 1.6f)).coerceIn(0f, 1f))
                             },
                     )
@@ -993,6 +1040,7 @@ fun YtxTubeApp() {
             }
 
             val selectTab: (Tab) -> Unit = { selected ->
+                navBarCompact = false
                 when {
                     selected == tab && openSearch -> openSearch = false
                     selected == tab && openChannel != null -> openChannel = null
@@ -1025,6 +1073,7 @@ fun YtxTubeApp() {
                     onTabSelected = { index -> Tab.entries.getOrNull(index)?.let(selectTab) },
                     backdrop = pageBackdrop,
                     isDarkSurface = tab == Tab.Shorts,
+                    compact = isNavCompact,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Tab.entries.forEach { t ->
