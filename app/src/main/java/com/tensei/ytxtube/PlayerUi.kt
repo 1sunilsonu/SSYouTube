@@ -1,3 +1,4 @@
+
 package com.tensei.ytxtube
 
 import android.content.Context
@@ -13,7 +14,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -604,30 +604,176 @@ private fun VideoStage(state: PlayerState, morph: PlayerMorph, onCollapse: () ->
 
 private val FullscreenPull = 96.dp
 
+/** Design 26 (Dual Bubble Split): 3D crystal water-droplet ring around the Channel Avatar. */
+private fun Modifier.dualBubbleAvatarRing(isLight: Boolean): Modifier = drawWithCache {
+    if (size.width < 1f || size.height < 1f) {
+        return@drawWithCache onDrawBehind {}
+    }
+    val minDim = size.minDimension.coerceAtLeast(1f)
+    val center = Offset(size.width / 2f, size.height / 2f)
+    val outerRadius = minDim / 2f
+
+    val dropletBase = Brush.radialGradient(
+        0.00f to Color.White.copy(alpha = if (isLight) 0.55f else 0.18f),
+        0.65f to Color(0xFFD8E9F8).copy(alpha = if (isLight) 0.52f else 0.14f),
+        0.88f to Color(0xFF7B93B2).copy(alpha = if (isLight) 0.42f else 0.36f),
+        1.00f to Color(0xFF3E5068).copy(alpha = if (isLight) 0.36f else 0.54f),
+        center = center,
+        radius = outerRadius,
+    )
+
+    val topLeftShine = Brush.radialGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (isLight) 0.96f else 0.72f),
+            Color.White.copy(alpha = if (isLight) 0.28f else 0.14f),
+            Color.Transparent,
+        ),
+        center = Offset(size.width * 0.28f, size.height * 0.22f),
+        radius = minDim * 0.46f,
+    )
+
+    val outerRim = Brush.verticalGradient(
+        0.0f to Color.White.copy(alpha = if (isLight) 0.98f else 0.76f),
+        0.5f to Color(0xFF7D95B3).copy(alpha = if (isLight) 0.48f else 0.32f),
+        1.0f to Color.White.copy(alpha = if (isLight) 0.92f else 0.58f),
+    )
+
+    val topArc = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (isLight) 0.98f else 0.85f),
+            Color.Transparent,
+        ),
+        start = Offset(size.width * 0.14f, size.height * 0.12f),
+        end = Offset(size.width * 0.74f, size.height * 0.54f),
+    )
+
+    val strokePx = 1.4.dp.toPx()
+    val arcPx = 1.8.dp.toPx()
+    val insetPx = 2.4.dp.toPx()
+
+    onDrawBehind {
+        drawCircle(brush = dropletBase, radius = outerRadius, center = center)
+        drawCircle(brush = topLeftShine, radius = outerRadius, center = center)
+        drawCircle(brush = outerRim, radius = outerRadius - strokePx / 2f, center = center, style = Stroke(width = strokePx))
+        val arcSize = (minDim - insetPx * 2f).coerceAtLeast(4f)
+        drawArc(
+            brush = topArc,
+            startAngle = 195f,
+            sweepAngle = 105f,
+            useCenter = false,
+            topLeft = Offset(insetPx, insetPx),
+            size = Size(arcSize, arcSize),
+            style = Stroke(width = arcPx, cap = StrokeCap.Round),
+        )
+    }
+}
+
+/** Design 26 (Dual Bubble Split): Glossy 3D ruby-red glass pill (Subscribe) / crystal frosted glass pill (Subscribed). */
+private fun Modifier.rubyGlassSubscribePill(subscribed: Boolean, isLight: Boolean): Modifier = drawWithCache {
+    if (size.width < 1f || size.height < 1f) {
+        return@drawWithCache onDrawBehind {}
+    }
+    val radius = size.height / 2f
+    val corner = CornerRadius(radius, radius)
+    val minDim = size.minDimension.coerceAtLeast(1f)
+
+    val fillBrush = if (!subscribed) {
+        Brush.verticalGradient(
+            0.00f to Color(0xFFFF5C6C),
+            0.42f to Color(0xFFE01E37),
+            0.84f to Color(0xFFB11226),
+            1.00f to Color(0xFFD92638),
+        )
+    } else {
+        Brush.radialGradient(
+            0.00f to Color.White.copy(alpha = if (isLight) 0.65f else 0.22f),
+            0.60f to Color(0xFFDCEAF8).copy(alpha = if (isLight) 0.50f else 0.14f),
+            1.00f to Color(0xFF5A6B82).copy(alpha = if (isLight) 0.28f else 0.36f),
+            center = Offset(size.width * 0.5f, size.height * 0.46f),
+            radius = (size.maxDimension * 0.6f).coerceAtLeast(1f),
+        )
+    }
+
+    val topGloss = Brush.verticalGradient(
+        0.00f to Color.White.copy(alpha = if (!subscribed) 0.56f else if (isLight) 0.88f else 0.42f),
+        0.46f to Color.White.copy(alpha = if (!subscribed) 0.08f else 0.06f),
+        0.52f to Color.Transparent,
+    )
+
+    val bottomCaustic = Brush.radialGradient(
+        colors = listOf(
+            if (!subscribed) Color(0xFFFF9AA8).copy(alpha = 0.55f) else Color.White.copy(alpha = if (isLight) 0.72f else 0.34f),
+            Color.Transparent,
+        ),
+        center = Offset(size.width * 0.52f, size.height * 0.90f),
+        radius = minDim * 0.92f,
+    )
+
+    val rimBrush = Brush.verticalGradient(
+        0.0f to Color.White.copy(alpha = if (!subscribed) 0.78f else if (isLight) 0.96f else 0.68f),
+        0.5f to if (!subscribed) Color(0xFFFF7A8A).copy(alpha = 0.35f) else Color(0xFF7B91AC).copy(alpha = 0.34f),
+        1.0f to Color.White.copy(alpha = if (!subscribed) 0.55f else if (isLight) 0.86f else 0.46f),
+    )
+
+    val strokePx = 1.3.dp.toPx()
+    val insetPx = 2.6.dp.toPx()
+
+    onDrawBehind {
+        drawRoundRect(brush = fillBrush, cornerRadius = corner)
+        drawRoundRect(brush = topGloss, cornerRadius = corner)
+        drawRoundRect(brush = bottomCaustic, cornerRadius = corner)
+        drawRoundRect(brush = rimBrush, cornerRadius = corner, style = Stroke(width = strokePx))
+
+        val specW = (size.width - insetPx * 6f).coerceAtLeast(4f)
+        drawLine(
+            brush = Brush.horizontalGradient(
+                listOf(Color.Transparent, Color.White.copy(alpha = if (!subscribed) 0.72f else 0.85f), Color.Transparent),
+            ),
+            start = Offset(insetPx * 3f, insetPx),
+            end = Offset(insetPx * 3f + specW, insetPx),
+            strokeWidth = 1.5.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
 @Composable
 private fun SubscribeButton(subscribed: Boolean, onClick: () -> Unit) {
-    val c = MaterialTheme.colorScheme
-    val reduced = rememberReducedMotion()
-    val radius by animateDpAsState(if (subscribed) 14.dp else 18.dp, if (reduced) tween(0) else spring(dampingRatio = 0.6f, stiffness = 500f), label = "subShape")
+    val isLight = !isSystemInDarkTheme() && ThemeSettings.mode != "dark" && ThemeSettings.mode != "amoled"
+    val textColor = when {
+        !subscribed -> Color.White
+        isLight -> Color(0xFF141820)
+        else -> Color.White
+    }
+    val glowShadow = if (!subscribed) Color(0xFFE01E37).copy(alpha = 0.46f) else Color.Black.copy(alpha = if (isLight) 0.16f else 0.38f)
+
     Row(
         modifier = Modifier
             .squishOn(subscribed)
-            .height(34.dp)
+            .height(38.dp)
+            .shadow(
+                elevation = if (!subscribed) 10.dp else 6.dp,
+                shape = CircleShape,
+                ambientColor = glowShadow,
+                spotColor = glowShadow,
+            )
             .pressable(onClick = onClick)
-            .clip(RoundedCornerShape(radius))
-            .background(if (subscribed) c.secondaryContainer else c.onSurface)
+            .clip(CircleShape)
+            .rubyGlassSubscribePill(subscribed = subscribed, isLight = isLight)
             .animateContentSize(spring(dampingRatio = 0.7f, stiffness = 500f))
-            .padding(horizontal = if (subscribed) 10.dp else 14.dp),
+            .padding(horizontal = if (subscribed) 13.dp else 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (subscribed) {
-            FlourishIcon(Icons.Rounded.NotificationsActive, null, active = subscribed, kind = Flourish.Ring, tint = c.onSecondaryContainer, size = 15.dp)
+            FlourishIcon(Icons.Rounded.NotificationsActive, null, active = subscribed, kind = Flourish.Ring, tint = textColor, size = 15.dp)
             Spacer(Modifier.width(5.dp))
         }
         Text(
             if (subscribed) I18n.t("subscribed", "Subscribed") else I18n.t("subscribe", "Subscribe"),
-            color = if (subscribed) c.onSecondaryContainer else c.surface,
-            fontWeight = FontWeight.Bold, fontSize = 12.5.sp,
+            color = textColor,
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.sp,
+            letterSpacing = 0.1.sp,
         )
     }
 }
@@ -1097,7 +1243,7 @@ private fun PlayerActions(state: PlayerState) {
                 ) {
                     FlourishIcon(
                         icon = action.icon,
-                        contentDescription = action.description,
+                        description = action.description,
                         active = action.active,
                         kind = action.flourish,
                         tint = inkColor,
@@ -2262,6 +2408,7 @@ private fun VideoDetailsBlock(
     onToggleDescription: () -> Unit,
     isLiveStream: Boolean,
 ) {
+    val isLight = !isSystemInDarkTheme() && ThemeSettings.mode != "dark" && ThemeSettings.mode != "amoled"
     val stats = remember(item.views, item.uploaded, details?.likes) {
         listOfNotNull(
             item.views.takeIf { it >= 0 }?.let { "${formatCount(it)} views" },
@@ -2307,6 +2454,7 @@ private fun VideoDetailsBlock(
             )
         }
         Spacer(Modifier.height(16.dp))
+        // Design 26: Dual Bubble Split (3D Water-Droplet Avatar + Clean Channel Info + 3D Ruby-Red Glass Subscribe Pill)
         Row(verticalAlignment = Alignment.CenterVertically) {
             val openChannel = LocalChannelOpener.current
             val channelUrl = details?.item?.channelUrl ?: item.channelUrl
@@ -2315,7 +2463,21 @@ private fun VideoDetailsBlock(
                 Modifier.weight(1f).pressable(enabled = channelUrl != null, pressedScale = 0.97f) { channelUrl?.let(openChannel) },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ChannelAvatar(details?.item?.avatar ?: item.avatar, item.channel, size = 46)
+                Box(
+                    modifier = Modifier
+                        .size(54.dp)
+                        .shadow(
+                            elevation = if (isLight) 7.dp else 9.dp,
+                            shape = CircleShape,
+                            ambientColor = Color.Black.copy(alpha = if (isLight) 0.16f else 0.42f),
+                            spotColor = Color.Black.copy(alpha = if (isLight) 0.20f else 0.48f),
+                        )
+                        .clip(CircleShape)
+                        .dualBubbleAvatarRing(isLight = isLight),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ChannelAvatar(details?.item?.avatar ?: item.avatar, item.channel, size = 40)
+                }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(item.channel, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2324,6 +2486,7 @@ private fun VideoDetailsBlock(
                     }
                 }
             }
+            Spacer(Modifier.width(8.dp))
             state.accountState?.subscribed?.let { subscribed ->
                 SubscribeButton(subscribed, onClick = state::toggleSubscribe)
             }
