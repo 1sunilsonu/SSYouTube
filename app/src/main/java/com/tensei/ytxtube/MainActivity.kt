@@ -113,6 +113,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -133,6 +134,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import androidx.core.content.ContextCompat
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -681,7 +683,7 @@ fun YtxTubeApp() {
 
     val density = LocalDensity.current
 
-    // Scroll-aware compact Liquid Glass navigation bar (Option 1: smooth scale down on scroll down, expand on scroll up)
+    // Scroll-aware compact Liquid Glass navigation bar + synchronized mini player scaling
     var navBarCompact by remember { mutableStateOf(false) }
     val navScrollDownThresholdPx = with(density) { 16.dp.toPx() }
     val navScrollUpThresholdPx = with(density) { 10.dp.toPx() }
@@ -711,7 +713,7 @@ fun YtxTubeApp() {
             }
         }
     }
-    LaunchedEffect(tab, openSearch, openChannel, openPlaylist, openAllSubscriptions, scrollToTop[tab]) {
+    LaunchedEffect(tab, openSearch, openChannel, openPlaylist, openAllSubscriptions, scrollToTop[tab], player.expanded) {
         navBarCompact = false
     }
     val isNavCompact = navBarCompact && tab != Tab.Shorts
@@ -971,7 +973,10 @@ fun YtxTubeApp() {
                 if (player.isMusicMode || LiquidMiniPlayerPref.enabled) {
                     LiquidMiniPlayer(
                         player,
-                        onExpand = { player.expanded = true },
+                        onExpand = {
+                            navBarCompact = false
+                            player.expanded = true
+                        },
                         showVideo = false,
                         backdrop = pageBackdrop,
                         modifier = Modifier
@@ -979,7 +984,12 @@ fun YtxTubeApp() {
                             .padding(start = 16.dp, end = 16.dp, bottom = navTop + MiniGap)
                             .widthIn(max = MiniWidth)
                             .graphicsLayer {
-                                translationY = dismiss.value + miniCompactShiftState.value * 11.dp.toPx()
+                                val p = miniCompactShiftState.value
+                                val s = lerp(1f, 0.78f, p)
+                                scaleX = s
+                                scaleY = s
+                                transformOrigin = TransformOrigin(0.5f, 1f)
+                                translationY = dismiss.value + p * 18.dp.toPx()
                                 alpha = (if (showPlayer) 0f else 1f) * (1f - (dismiss.value / (dismissDistance * 1.6f)).coerceIn(0f, 1f))
                             }
                             .draggable(
@@ -987,6 +997,7 @@ fun YtxTubeApp() {
                                     if (morph.progress.value <= 0f && (delta > 0f || dismiss.value > 0f)) {
                                         scope.launch { dismiss.snapTo((dismiss.value + delta).coerceAtLeast(0f)) }
                                     } else {
+                                        if (navBarCompact) navBarCompact = false
                                         morph.dragBy(delta)
                                     }
                                 },
@@ -1013,7 +1024,10 @@ fun YtxTubeApp() {
                     val screenH = constraints.maxHeight.toFloat()
                     MiniPlayer(
                         state = player,
-                        onExpand = { player.expanded = true },
+                        onExpand = {
+                            navBarCompact = false
+                            player.expanded = true
+                        },
                         showVideo = !showPlayer && !showFullscreen,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -1032,7 +1046,12 @@ fun YtxTubeApp() {
                                 }
                             }
                             .graphicsLayer {
-                                translationY = dismiss.value + miniCompactShiftState.value * 11.dp.toPx()
+                                val p = miniCompactShiftState.value
+                                val s = lerp(1f, 0.84f, p)
+                                scaleX = s
+                                scaleY = s
+                                transformOrigin = TransformOrigin(1f, 1f)
+                                translationY = dismiss.value + p * 18.dp.toPx()
                                 alpha = (if (showPlayer) 0f else 1f) * (1f - (dismiss.value / (dismissDistance * 1.6f)).coerceIn(0f, 1f))
                             },
                     )
