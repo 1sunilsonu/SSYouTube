@@ -8,6 +8,8 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,6 +55,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -245,11 +248,22 @@ fun LiquidBottomTabs(
     tabsCount: Int,
     modifier: Modifier = Modifier,
     isDarkSurface: Boolean = false,
+    compact: Boolean = false,
     content: @Composable RowScope.() -> Unit
 ) {
     val isLightTheme = !isDarkSurface && !isSystemInDarkTheme() && ThemeSettings.mode != "dark" && ThemeSettings.mode != "amoled"
     val isAmoled = ThemeSettings.mode == "amoled"
     val glassSupported = GlassQuality.effectsSupported
+    val reduced = rememberReducedMotion()
+    val compactProgressState = animateFloatAsState(
+        targetValue = if (compact) 1f else 0f,
+        animationSpec = if (reduced) snap() else spring(
+            dampingRatio = 0.80f,
+            stiffness = 380f,
+        ),
+        label = "navBarCompact",
+    )
+
     val containerColor = when {
         !glassSupported && isAmoled -> Color(0xFF0A0A0C).copy(alpha = 0.90f)
         !glassSupported && isLightTheme -> Color(0xFFDCE2EC).copy(alpha = 0.88f)
@@ -260,7 +274,16 @@ fun LiquidBottomTabs(
     }
 
     BoxWithConstraints(
-        modifier.height(68.dp),
+        modifier
+            .height(68.dp)
+            .graphicsLayer {
+                val p = compactProgressState.value
+                val s = lerp(1f, 0.78f, p)
+                scaleX = s
+                scaleY = s
+                translationY = lerp(0f, 5f.dp.toPx(), p)
+                transformOrigin = TransformOrigin(0.5f, 1f)
+            },
         contentAlignment = Alignment.CenterStart
     ) {
         val density = LocalDensity.current
@@ -505,6 +528,7 @@ fun LiquidBottomBar(
     modifier: Modifier = Modifier,
     tabsCount: Int = Tab.entries.size,
     isDarkSurface: Boolean = false,
+    compact: Boolean = false,
     content: @Composable RowScope.() -> Unit,
 ) {
     LiquidBottomTabs(
@@ -514,6 +538,7 @@ fun LiquidBottomBar(
         tabsCount = tabsCount,
         modifier = modifier,
         isDarkSurface = isDarkSurface,
+        compact = compact,
         content = content
     )
 }
